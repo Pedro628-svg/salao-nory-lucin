@@ -264,6 +264,9 @@ export async function updateAdminSector(
 export async function fetchMe(): Promise<{
   operator: Operator;
   current: Session | null;
+  /** Lotes em aberto (vários em paralelo). */
+  openProductionLogs?: ProductionLog[];
+  /** Último lote aberto; manter para compatibilidade. */
   currentProduction?: ProductionLog | null;
 }> {
   const t = getOperatorToken();
@@ -275,6 +278,7 @@ export async function fetchMe(): Promise<{
   return data as {
     operator: Operator;
     current: Session | null;
+    openProductionLogs?: ProductionLog[];
     currentProduction?: ProductionLog | null;
   };
 }
@@ -382,7 +386,7 @@ export async function startProductionLog(body: {
   return data as { log: ProductionLog };
 }
 
-export async function endProductionLog(): Promise<{ log: ProductionLog }> {
+export async function endProductionLog(logId: number): Promise<{ log: ProductionLog }> {
   const t = getOperatorToken();
   const r = await fetch(`${base}/api/production/end`, {
     method: "POST",
@@ -390,7 +394,7 @@ export async function endProductionLog(): Promise<{ log: ProductionLog }> {
       "Content-Type": "application/json",
       ...(t ? { Authorization: `Bearer ${t}` } : {}),
     },
-    body: JSON.stringify({}),
+    body: JSON.stringify({ logId }),
   });
   const data = await parseJson(r);
   if (!r.ok) throw new Error((data.error as string) || "Erro ao finalizar lote");

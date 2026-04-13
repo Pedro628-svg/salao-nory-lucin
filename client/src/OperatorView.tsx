@@ -59,7 +59,7 @@ export function OperatorView() {
 
   const [sectorId, setSectorId] = useState<number | "">("");
   const [current, setCurrent] = useState<Session | null>(null);
-  const [currentProduction, setCurrentProduction] = useState<ProductionLog | null>(null);
+  const [openProductionLogs, setOpenProductionLogs] = useState<ProductionLog[]>([]);
   const [modal, setModal] = useState<ModalKind>(null);
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
@@ -105,7 +105,12 @@ export function OperatorView() {
     if (!loggedOperator) return;
     const me = await fetchMe();
     setCurrent(me.current);
-    setCurrentProduction(me.currentProduction || null);
+    const open = me.openProductionLogs?.length
+      ? me.openProductionLogs
+      : me.currentProduction
+        ? [me.currentProduction]
+        : [];
+    setOpenProductionLogs(open);
     if (sectorId === "" && sectors.length) setSectorId(sectors[0].id);
   }, [loggedOperator, sectorId, sectors.length]);
 
@@ -239,7 +244,8 @@ export function OperatorView() {
           : undefined,
         occurrenceNote: prodForm.occurrenceNote.trim() || undefined,
       });
-      setProdMsg({ type: "ok", text: "Lote iniciado com sucesso." });
+      setProdMsg({ type: "ok", text: "Lote iniciado. Pode iniciar outro (use Máquina diferente se forem várias ao mesmo tempo)." });
+      setProdForm((p) => ({ ...p, lote: "", metros: "", paineis: "" }));
       await refresh();
     } catch (e) {
       setProdMsg({ type: "err", text: e instanceof Error ? e.message : "Erro" });
@@ -248,13 +254,12 @@ export function OperatorView() {
     }
   }
 
-  async function doEndLote() {
+  async function doEndLote(logId: number) {
     setProdLoading(true);
     setProdMsg(null);
     try {
-      await endProductionLog();
+      await endProductionLog(logId);
       setProdMsg({ type: "ok", text: "Lote finalizado com sucesso." });
-      setProdForm((p) => ({ ...p, lote: "", metros: "", paineis: "" }));
       await refresh();
     } catch (e) {
       setProdMsg({ type: "err", text: e instanceof Error ? e.message : "Erro" });
@@ -373,6 +378,11 @@ export function OperatorView() {
 
       <div className="card">
         <h2>Ficha digital do lote</h2>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Pode ter <strong>vários lotes abertos ao mesmo tempo</strong> (ex.: uma máquina cada). Escolha{" "}
+          <strong>Máquina</strong> em cada lote: não é permitido dois lotes abertos na mesma máquina para
+          o mesmo operador. Sem máquina, pode abrir quantos lotes precisar.
+        </p>
         <div className="row" style={{ flexWrap: "wrap", gap: 10 }}>
           <input
             className="select-big"
@@ -380,7 +390,6 @@ export function OperatorView() {
             placeholder="Lote"
             value={prodForm.lote}
             onChange={(e) => setProdForm((p) => ({ ...p, lote: e.target.value }))}
-            disabled={!!currentProduction}
           />
           <input
             className="select-big"
@@ -389,7 +398,6 @@ export function OperatorView() {
             inputMode="decimal"
             value={prodForm.metros}
             onChange={(e) => setProdForm((p) => ({ ...p, metros: e.target.value }))}
-            disabled={!!currentProduction}
           />
           <input
             className="select-big"
@@ -398,14 +406,12 @@ export function OperatorView() {
             inputMode="numeric"
             value={prodForm.paineis}
             onChange={(e) => setProdForm((p) => ({ ...p, paineis: e.target.value }))}
-            disabled={!!currentProduction}
           />
           <select
             className="select-big"
             style={{ flex: "1 1 160px" }}
             value={prodForm.platformId}
             onChange={(e) => setProdForm((p) => ({ ...p, platformId: e.target.value }))}
-            disabled={!!currentProduction}
           >
             <option value="">Plataforma</option>
             {platforms.map((x) => (
@@ -419,7 +425,6 @@ export function OperatorView() {
             style={{ width: 120 }}
             value={prodForm.machineId}
             onChange={(e) => setProdForm((p) => ({ ...p, machineId: e.target.value }))}
-            disabled={!!currentProduction}
           >
             <option value="">Máquina</option>
             {machines.map((x) => (
@@ -435,7 +440,6 @@ export function OperatorView() {
               type="checkbox"
               checked={prodForm.conserto}
               onChange={(e) => setProdForm((p) => ({ ...p, conserto: e.target.checked }))}
-              disabled={!!currentProduction}
             />
             Conserto
           </label>
@@ -444,7 +448,6 @@ export function OperatorView() {
             style={{ flex: "1 1 200px" }}
             value={prodForm.occurrenceReasonId}
             onChange={(e) => setProdForm((p) => ({ ...p, occurrenceReasonId: e.target.value }))}
-            disabled={!!currentProduction}
           >
             <option value="">Ocorrência</option>
             {occurrences.map((x) => (
@@ -459,32 +462,55 @@ export function OperatorView() {
             placeholder="Observação (opcional)"
             value={prodForm.occurrenceNote}
             onChange={(e) => setProdForm((p) => ({ ...p, occurrenceNote: e.target.value }))}
-            disabled={!!currentProduction}
           />
         </div>
         <div className="row" style={{ marginTop: 12, gap: 8 }}>
           <button
             type="button"
             className="btn-action btn-work"
-            disabled={prodLoading || !!currentProduction}
+            disabled={prodLoading}
             onClick={() => void doStartLote()}
           >
             INICIAR LOTE
           </button>
-          <button
-            type="button"
-            className="btn-action btn-end"
-            disabled={prodLoading || !currentProduction}
-            onClick={() => void doEndLote()}
-          >
-            FINALIZAR LOTE
-          </button>
         </div>
-        {currentProduction && (
-          <p className="muted" style={{ marginTop: 10 }}>
-            Em produção: lote <strong>{currentProduction.lote}</strong> — início{" "}
-            {new Date(currentProduction.started_at).toLocaleString("pt-BR")}
-          </p>
+        {openProductionLogs.length > 0 && (
+          <div style={{ marginTop: 16 }}>
+            <h3 style={{ margin: "0 0 8px", fontSize: "1rem" }}>Lotes em aberto</h3>
+            <ul style={{ margin: 0, paddingLeft: 0, listStyle: "none" }}>
+              {openProductionLogs.map((log) => (
+                <li
+                  key={log.id}
+                  className="row"
+                  style={{
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "10px 0",
+                    borderBottom: "1px solid #334155",
+                  }}
+                >
+                  <span style={{ flex: "1 1 200px" }}>
+                    <strong>{log.lote}</strong>
+                    {log.machine_name ? ` · Máq. ${log.machine_name}` : ""}
+                    {log.platform_name ? ` · ${log.platform_name}` : ""}
+                    <span className="muted" style={{ display: "block", fontSize: "0.85rem" }}>
+                      Início {new Date(log.started_at).toLocaleString("pt-BR")} · {log.metros} m ·{" "}
+                      {log.paineis} painéis
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-action btn-end"
+                    disabled={prodLoading}
+                    onClick={() => void doEndLote(log.id)}
+                  >
+                    FINALIZAR ESTE LOTE
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         {prodMsg && <div className={`msg ${prodMsg.type === "err" ? "err" : "ok"}`}>{prodMsg.text}</div>}
       </div>

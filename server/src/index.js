@@ -83,10 +83,8 @@ function closeSession(sessionId, endIso) {
   return dur;
 }
 
-function getOpenProductionLog(operatorId) {
-  return db
-    .prepare(
-      `SELECT p.*, o.name AS operator_name, s.name AS sector_name,
+function productionLogSelectSql() {
+  return `SELECT p.*, o.name AS operator_name, s.name AS sector_name,
               pl.name AS platform_name, m.name AS machine_name,
               orr.name AS occurrence_reason_name
        FROM production_logs p
@@ -94,7 +92,25 @@ function getOpenProductionLog(operatorId) {
        JOIN sectors s ON s.id = p.sector_id
        LEFT JOIN platforms pl ON pl.id = p.platform_id
        LEFT JOIN machines m ON m.id = p.machine_id
-       LEFT JOIN occurrence_reasons orr ON orr.id = p.occurrence_reason_id
+       LEFT JOIN occurrence_reasons orr ON orr.id = p.occurrence_reason_id`;
+}
+
+/** Lotes em aberto do operador (vários em paralelo, ex.: uma máquina cada). */
+function getOpenProductionLogs(operatorId) {
+  return db
+    .prepare(
+      `${productionLogSelectSql()}
+       WHERE p.operator_id = ? AND p.ended_at IS NULL
+       ORDER BY p.started_at ASC, p.id ASC`
+    )
+    .all(operatorId);
+}
+
+/** Último lote aberto (retrocompatibilidade com clientes antigos). */
+function getOpenProductionLog(operatorId) {
+  return db
+    .prepare(
+      `${productionLogSelectSql()}
        WHERE p.operator_id = ? AND p.ended_at IS NULL
        ORDER BY p.id DESC LIMIT 1`
     )
@@ -608,11 +624,18 @@ app.post("/api/production/start", requireOperator, (req, res) => {
   ) {
     return res.status(404).json({ error: "Ocorrência inválida." });
   }
-  const open = getOpenProductionLog(operatorId);
-  if (open) {
-    return res
-      .status(400)
-      .json({ error: "Já existe um lote em aberto. Finalize antes de iniciar outro." });
+  if (machineId) {
+    const dup = db
+      .prepare(
+        `SELECT id FROM production_logs WHERE operator_id = ? AND machine_id = ? AND ended_at IS NULL`
+      )
+      .get(operatorId, machineId);
+    if (dup) {
+      return res.status(400).json({
+        error:
+          "Já existe lote aberto nesta máquina. Finalize esse lote ou escolha outra máquina no campo Máquina.",
+      });
+    }
   }
 
   const t = nowIso();
@@ -636,27 +659,24 @@ app.post("/api/production/start", requireOperator, (req, res) => {
       occurrenceNote,
       t
     );
-  const created = db
-    .prepare(
-      `SELECT p.*, o.name AS operator_name, s.name AS sector_name,
-              pl.name AS platform_name, m.name AS machine_name,
-              orr.name AS occurrence_reason_name
-       FROM production_logs p
-       JOIN operators o ON o.id = p.operator_id
-       JOIN sectors s ON s.id = p.sector_id
-       LEFT JOIN platforms pl ON pl.id = p.platform_id
-       LEFT JOIN machines m ON m.id = p.machine_id
-       LEFT JOIN occurrence_reasons orr ON orr.id = p.occurrence_reason_id
-       WHERE p.id = ?`
-    )
-    .get(ins.lastInsertRowid);
+  const created = db.prepare(`${productionLogSelectSql()} WHERE p.id = ?`).get(ins.lastInsertRowid);
   res.status(201).json({ log: created });
 });
 
 app.post("/api/production/end", requireOperator, (req, res) => {
   const operatorId = req.operatorId;
-  const open = getOpenProductionLog(operatorId);
-  if (!open) return res.status(400).json({ error: "Não há lote aberto para este operador." });
+  const logId = Number(req.body?.logId);
+  if (!logId) {
+    return res.status(400).json({ error: "Informe qual lote finalizar (cada lote tem botão próprio)." });
+  }
+  const open = db
+    .prepare(`${productionLogSelectSql()} WHERE p.id = ? AND p.operator_id = ? AND p.ended_at IS NULL`)
+    .get(logId, operatorId);
+  if (!open) {
+    return res
+      .status(400)
+      .json({ error: "Lote não encontrado, já finalizado ou não pertence a você." });
+  }
   const t = nowIso();
   const dur = minutesBetween(open.started_at, t);
   db.prepare("UPDATE production_logs SET ended_at = ?, duration_minutes = ? WHERE id = ?").run(
@@ -664,20 +684,7 @@ app.post("/api/production/end", requireOperator, (req, res) => {
     dur,
     open.id
   );
-  const updated = db
-    .prepare(
-      `SELECT p.*, o.name AS operator_name, s.name AS sector_name,
-              pl.name AS platform_name, m.name AS machine_name,
-              orr.name AS occurrence_reason_name
-       FROM production_logs p
-       JOIN operators o ON o.id = p.operator_id
-       JOIN sectors s ON s.id = p.sector_id
-       LEFT JOIN platforms pl ON pl.id = p.platform_id
-       LEFT JOIN machines m ON m.id = p.machine_id
-       LEFT JOIN occurrence_reasons orr ON orr.id = p.occurrence_reason_id
-       WHERE p.id = ?`
-    )
-    .get(open.id);
+  const updated = db.prepare(`${productionLogSelectSql()} WHERE p.id = ?`).get(open.id);
   res.json({ log: updated });
 });
 
@@ -717,10 +724,12 @@ app.get("/api/me", requireOperator, (req, res) => {
     .prepare("SELECT id, name FROM operators WHERE id = ?")
     .get(req.operatorId);
   const current = getOpenSession(req.operatorId);
+  const openProductionLogs = getOpenProductionLogs(req.operatorId);
   const currentProduction = getOpenProductionLog(req.operatorId);
   res.json({
     operator: op,
     current: current || null,
+    openProductionLogs,
     currentProduction: currentProduction || null,
   });
 });

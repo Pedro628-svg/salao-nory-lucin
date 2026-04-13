@@ -143,6 +143,9 @@ export async function initDb() {
     );
 
     CREATE INDEX IF NOT EXISTS idx_prodlog_operator_started ON production_logs(operator_id, started_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_prodlog_open_op_machine
+      ON production_logs(operator_id, machine_id)
+      WHERE ended_at IS NULL AND machine_id IS NOT NULL;
   `);
 
   const countRes = native.exec("SELECT COUNT(*) AS c FROM operators");
