@@ -214,6 +214,55 @@ function downloadProdMetrosExcel(summary: ReportSummary, fromDay: string, toDay:
   XLSX.writeFile(wb, fn);
 }
 
+function downloadOperatorDetailExcel(
+  rows: ProductionLog[],
+  operatorName: string,
+  fromDay: string,
+  toDay: string
+) {
+  const meta: (string | number)[][] = [
+    ["Lotes por operador — detalhe"],
+    ["Operador", operatorName],
+    ["Data início (filtro)", fromDay],
+    ["Data fim (filtro)", toDay],
+    [],
+  ];
+  const head = [
+    "Lote",
+    "Setor",
+    "Metros",
+    "Painéis",
+    "Plataforma",
+    "Máquina",
+    "Conserto",
+    "Ocorrência",
+    "Obs.",
+    "Início",
+    "Fim",
+    "Duração (min no período)",
+  ];
+  const body = rows.map((r) => [
+    r.lote,
+    r.sector_name ?? "",
+    r.metros,
+    r.paineis,
+    r.platform_name ?? "",
+    r.machine_name ?? "",
+    r.conserto ? "SIM" : "",
+    r.occurrence_reason_name ?? "",
+    r.occurrence_note ?? "",
+    r.started_at,
+    r.ended_at ?? "",
+    r.minutes != null ? Math.round(r.minutes * 10) / 10 : "",
+  ]);
+  const ws = XLSX.utils.aoa_to_sheet([...meta, head, ...body]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Lotes");
+  const safe = operatorName.replace(/[/\\?*[\]:]/g, "-").slice(0, 40);
+  const fn = `lotes_${safe}_${fromDay}_${toDay}.xlsx`.replace(/[/\\?*[\]:]/g, "-");
+  XLSX.writeFile(wb, fn);
+}
+
 export function Dashboard() {
   const [authed, setAuthed] = useState(() => !!getAdminToken());
   const [adminPass, setAdminPass] = useState("");
@@ -266,6 +315,11 @@ export function Dashboard() {
   const [trajLoading, setTrajLoading] = useState(false);
   const [trajErr, setTrajErr] = useState<string | null>(null);
   const [prodLogs, setProdLogs] = useState<ProductionLog[] | null>(null);
+
+  const [detOpId, setDetOpId] = useState<number | "">("");
+  const [detLogs, setDetLogs] = useState<ProductionLog[] | null>(null);
+  const [detLoading, setDetLoading] = useState(false);
+  const [detErr, setDetErr] = useState<string | null>(null);
 
   const refreshMaint = useCallback(async () => {
     const [ops, catalogs, sectors] = await Promise.all([
@@ -396,6 +450,50 @@ export function Dashboard() {
       setMaintErr(e instanceof Error ? e.message : "Erro ao carregar operadores")
     );
   }, [authed, adminTab, refreshMaint]);
+
+  useEffect(() => {
+    if (!authed || adminTab !== "painel" || detOpId === "") {
+      setDetLogs(null);
+      setDetErr(null);
+      setDetLoading(false);
+      return;
+    }
+    let cancelled = false;
+    const fromIso = startOfDay(new Date(from + "T12:00:00")).toISOString();
+    const toIso = endOfDay(new Date(to + "T12:00:00")).toISOString();
+    setDetLoading(true);
+    setDetErr(null);
+    fetchProductionLogs(fromIso, toIso, Number(detOpId))
+      .then((rows) => {
+        if (!cancelled) setDetLogs(rows);
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          setDetErr(e instanceof Error ? e.message : "Erro ao carregar lotes");
+          setDetLogs(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setDetLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authed, adminTab, detOpId, from, to]);
+
+  const detOperatorSummary = useMemo(() => {
+    if (detOpId === "" || !summary) return null;
+    return summary.operators.find((o) => o.operator.id === detOpId) ?? null;
+  }, [detOpId, summary]);
+
+  const detTotals = useMemo(() => {
+    if (!detLogs?.length) return { lotes: 0, metros: 0, paineis: 0 };
+    return {
+      lotes: detLogs.length,
+      metros: Math.round(detLogs.reduce((a, r) => a + Number(r.metros), 0) * 100) / 100,
+      paineis: detLogs.reduce((a, r) => a + r.paineis, 0),
+    };
+  }, [detLogs]);
 
   async function handleSaveOperator(id: number) {
     const dr = drafts[id];
@@ -884,6 +982,190 @@ export function Dashboard() {
           </p>
         )}
       </div>
+
+      {summary && (
+        <div className="card">
+          <h2>Detalhe por operador — lotes e produtividade</h2>
+          <p className="muted" style={{ marginTop: 0 }}>
+            Todos os lotes da ficha digital no período (datas acima), com metros e painéis por lote. A
+            produtividade em metros usa a mesma conta do resumo: meta = minutos disponíveis × m/min ×
+            máquinas do setor; real = metros da ficha proporcionais ao tempo dentro do período.
+          </p>
+          <div className="row" style={{ flexWrap: "wrap", gap: 12, alignItems: "flex-end" }}>
+            <label className="muted" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              Operador
+              <select
+                className="select-big"
+                style={{ minWidth: 220 }}
+                value={detOpId === "" ? "" : String(detOpId)}
+                onChange={(e) => setDetOpId(e.target.value ? Number(e.target.value) : "")}
+              >
+                <option value="">Escolher operador…</option>
+                {summary.operators.map((o) => (
+                  <option key={o.operator.id} value={o.operator.id}>
+                    {o.operator.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {detOpId !== "" && detLogs && detLogs.length > 0 && (
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{ minHeight: 52 }}
+                onClick={() => {
+                  const name =
+                    summary.operators.find((o) => o.operator.id === detOpId)?.operator.name ?? "op";
+                  downloadOperatorDetailExcel(detLogs, name, from, to);
+                }}
+              >
+                Excel deste operador
+              </button>
+            )}
+          </div>
+          {detErr && (
+            <div className="msg err" style={{ marginTop: 12 }}>
+              {detErr}
+            </div>
+          )}
+          {detOpId !== "" && detLoading && (
+            <p className="muted" style={{ marginTop: 12 }}>
+              A carregar lotes…
+            </p>
+          )}
+          {detOpId !== "" && !detLoading && detLogs && (
+            <>
+              {detOperatorSummary && (
+                <div
+                  style={{
+                    marginTop: 16,
+                    padding: 16,
+                    borderRadius: 8,
+                    background: "#1e293b",
+                    border: "1px solid #334155",
+                  }}
+                >
+                  <h3 style={{ margin: "0 0 12px", fontSize: "1rem" }}>
+                    Conta da produtividade ({detOperatorSummary.operator.name})
+                  </h3>
+                  <div
+                    className="row"
+                    style={{ flexWrap: "wrap", gap: "12px 24px", alignItems: "flex-start" }}
+                  >
+                    <div>
+                      <span className="muted" style={{ fontSize: "0.8rem" }}>
+                        Min. disponíveis (período)
+                      </span>
+                      <div style={{ fontWeight: 600 }}>
+                        {fmtMin(detOperatorSummary.minutos_disponiveis_periodo)}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="muted" style={{ fontSize: "0.8rem" }}>
+                        Meta metros
+                      </span>
+                      <div style={{ fontWeight: 600 }}>{fmtMetros(detOperatorSummary.metros_meta_periodo)}</div>
+                    </div>
+                    <div>
+                      <span className="muted" style={{ fontSize: "0.8rem" }}>
+                        Real metros (no período)
+                      </span>
+                      <div style={{ fontWeight: 600 }}>
+                        {fmtMetros(detOperatorSummary.metros_reais_periodo)}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="muted" style={{ fontSize: "0.8rem" }}>
+                        % produtividade (metros)
+                      </span>
+                      <div
+                        style={{
+                          fontWeight: 700,
+                          fontSize: "1.25rem",
+                          color:
+                            detOperatorSummary.produtividade_metros_percent != null
+                              ? corEficienciaCad(detOperatorSummary.produtividade_metros_percent)
+                              : "#94a3b8",
+                        }}
+                      >
+                        {detOperatorSummary.produtividade_metros_percent != null
+                          ? `${detOperatorSummary.produtividade_metros_percent}%`
+                          : "— (configure setor / tempo trabalhando)"}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="muted" style={{ fontSize: "0.8rem" }}>
+                        Setor da fórmula
+                      </span>
+                      <div style={{ fontWeight: 600 }}>
+                        {detOperatorSummary.produtividade_metros_setor_nome ?? "—"}
+                      </div>
+                    </div>
+                  </div>
+                  <p className="muted" style={{ margin: "12px 0 0", fontSize: "0.85rem" }}>
+                    Tempo no período: {fmtMin(detOperatorSummary.productive)} produtivos ·{" "}
+                    {fmtPct(detOperatorSummary.productivity)} do tempo em &quot;trabalhando&quot; vs
+                    total registado.
+                  </p>
+                </div>
+              )}
+              <div className="table-wrap" style={{ marginTop: 16 }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Lote</th>
+                      <th>Setor</th>
+                      <th>Máquina</th>
+                      <th>Plataforma</th>
+                      <th>Metros</th>
+                      <th>Painéis</th>
+                      <th>Conserto</th>
+                      <th>Ocorrência</th>
+                      <th>Início</th>
+                      <th>Fim</th>
+                      <th>Min. (período)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detLogs.map((r) => (
+                      <tr key={r.id}>
+                        <td>
+                          <strong>{r.lote}</strong>
+                        </td>
+                        <td>{r.sector_name ?? "—"}</td>
+                        <td>{r.machine_name ?? "—"}</td>
+                        <td>{r.platform_name ?? "—"}</td>
+                        <td className="pct">{r.metros}</td>
+                        <td className="pct">{r.paineis}</td>
+                        <td>{r.conserto ? "Sim" : ""}</td>
+                        <td>{r.occurrence_reason_name ?? "—"}</td>
+                        <td style={{ fontSize: "0.85rem" }}>{fmtDateTime(r.started_at)}</td>
+                        <td style={{ fontSize: "0.85rem" }}>
+                          {r.ended_at ? fmtDateTime(r.ended_at) : "Em curso"}
+                        </td>
+                        <td className="pct">
+                          {r.minutes != null ? Math.round(r.minutes * 10) / 10 : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="muted" style={{ marginTop: 12, marginBottom: 0 }}>
+                <strong>Totais nos lotes listados:</strong> {detTotals.lotes} lotes ·{" "}
+                {detTotals.metros} m (soma dos metros registados em cada linha) · {detTotals.paineis}{" "}
+                painéis. O &quot;real metros&quot; da produtividade pode diferir ligeiramente porque usa
+                só a parte do tempo de cada lote que cai dentro do período.
+              </p>
+            </>
+          )}
+          {detOpId !== "" && !detLoading && detLogs && detLogs.length === 0 && (
+            <p className="muted" style={{ marginTop: 12 }}>
+              Nenhum lote da ficha neste período para este operador.
+            </p>
+          )}
+        </div>
+      )}
 
       {dash && dash.stoppedAlerts.length > 0 && (
         <div className="alert-banner">

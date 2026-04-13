@@ -464,6 +464,8 @@ export type ReportSummary = {
     travel: number;
     total: number;
     tempo_disponivel_h_dia: number;
+    minutos_disponiveis_dia_cadastro?: number | null;
+    minutos_disponiveis_por_dia?: number;
     minutos_disponiveis_periodo: number;
     eficiencia_carga_percent: number;
     productivity: number | null;
