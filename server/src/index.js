@@ -615,7 +615,10 @@ app.post("/api/production/start", requireOperator, (req, res) => {
   if (platformId && !db.prepare("SELECT id FROM platforms WHERE id = ?").get(platformId)) {
     return res.status(404).json({ error: "Plataforma inválida." });
   }
-  if (machineId && !db.prepare("SELECT id FROM machines WHERE id = ?").get(machineId)) {
+  if (!machineId) {
+    return res.status(400).json({ error: "Máquina é obrigatória para iniciar o lote." });
+  }
+  if (!db.prepare("SELECT id FROM machines WHERE id = ?").get(machineId)) {
     return res.status(404).json({ error: "Máquina inválida." });
   }
   if (
@@ -624,18 +627,16 @@ app.post("/api/production/start", requireOperator, (req, res) => {
   ) {
     return res.status(404).json({ error: "Ocorrência inválida." });
   }
-  if (machineId) {
-    const dup = db
-      .prepare(
-        `SELECT id FROM production_logs WHERE operator_id = ? AND machine_id = ? AND ended_at IS NULL`
-      )
-      .get(operatorId, machineId);
-    if (dup) {
-      return res.status(400).json({
-        error:
-          "Já existe lote aberto nesta máquina. Finalize esse lote ou escolha outra máquina no campo Máquina.",
-      });
-    }
+  const dup = db
+    .prepare(
+      `SELECT id FROM production_logs WHERE operator_id = ? AND machine_id = ? AND ended_at IS NULL`
+    )
+    .get(operatorId, machineId);
+  if (dup) {
+    return res.status(400).json({
+      error:
+        "Já existe lote aberto nesta máquina. Finalize esse lote ou escolha outra máquina.",
+    });
   }
 
   const t = nowIso();

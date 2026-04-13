@@ -366,8 +366,8 @@ export async function startProductionLog(body: {
   lote: string;
   metros: number;
   paineis: number;
+  machineId: number;
   platformId?: number;
-  machineId?: number;
   conserto?: boolean;
   occurrenceReasonId?: number;
   occurrenceNote?: string;

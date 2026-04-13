@@ -23,6 +23,20 @@ import {
   type StopReason,
 } from "./api";
 
+function formatElapsedSince(isoStart: string): string {
+  const t0 = new Date(isoStart).getTime();
+  if (!Number.isFinite(t0)) return "—";
+  let ms = Date.now() - t0;
+  if (ms < 0) ms = 0;
+  const totalSec = Math.floor(ms / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (h > 0) return `${h}:${pad(m)}:${pad(s)}`;
+  return `${m}:${pad(s)}`;
+}
+
 function labelSituation(s: Session | null): { text: string; className: string } {
   if (!s) return { text: "Sem atividade aberta", className: "status-pill idle" };
   if (s.situation === "trabalhando")
@@ -68,6 +82,8 @@ export function OperatorView() {
   const [occurrences, setOccurrences] = useState<CatalogItem[]>([]);
   const [prodMsg, setProdMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [prodLoading, setProdLoading] = useState(false);
+  /** Atualiza a cada 1 s para os cronómetros dos lotes abertos. */
+  const [, setLotTimeTick] = useState(0);
   const [prodForm, setProdForm] = useState({
     lote: "",
     metros: "",
@@ -137,6 +153,12 @@ export function OperatorView() {
       })
       .catch(() => {});
   }, [loggedOperator]);
+
+  useEffect(() => {
+    if (openProductionLogs.length === 0) return;
+    const id = window.setInterval(() => setLotTimeTick((n) => n + 1), 1000);
+    return () => clearInterval(id);
+  }, [openProductionLogs.length]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -228,6 +250,13 @@ export function OperatorView() {
     if (!Number.isInteger(paineis) || paineis <= 0) {
       return setProdMsg({ type: "err", text: "Painéis deve ser inteiro maior que zero." });
     }
+    if (!prodForm.machineId) {
+      return setProdMsg({ type: "err", text: "Selecione a máquina (obrigatório)." });
+    }
+    const machineIdNum = Number(prodForm.machineId);
+    if (!machineIdNum) {
+      return setProdMsg({ type: "err", text: "Máquina inválida." });
+    }
     setProdLoading(true);
     setProdMsg(null);
     try {
@@ -236,8 +265,8 @@ export function OperatorView() {
         lote,
         metros,
         paineis,
+        machineId: machineIdNum,
         platformId: prodForm.platformId ? Number(prodForm.platformId) : undefined,
-        machineId: prodForm.machineId ? Number(prodForm.machineId) : undefined,
         conserto: prodForm.conserto,
         occurrenceReasonId: prodForm.occurrenceReasonId
           ? Number(prodForm.occurrenceReasonId)
@@ -379,9 +408,8 @@ export function OperatorView() {
       <div className="card">
         <h2>Ficha digital do lote</h2>
         <p className="muted" style={{ marginTop: 0 }}>
-          Pode ter <strong>vários lotes abertos ao mesmo tempo</strong> (ex.: uma máquina cada). Escolha{" "}
-          <strong>Máquina</strong> em cada lote: não é permitido dois lotes abertos na mesma máquina para
-          o mesmo operador. Sem máquina, pode abrir quantos lotes precisar.
+          <strong>Máquina é obrigatória.</strong> Pode ter vários lotes abertos ao mesmo tempo — cada um
+          numa máquina diferente. Não é permitido dois lotes abertos na mesma máquina.
         </p>
         <div className="row" style={{ flexWrap: "wrap", gap: 10 }}>
           <input
@@ -422,11 +450,12 @@ export function OperatorView() {
           </select>
           <select
             className="select-big"
-            style={{ width: 120 }}
+            style={{ width: 140 }}
             value={prodForm.machineId}
             onChange={(e) => setProdForm((p) => ({ ...p, machineId: e.target.value }))}
+            aria-label="Máquina (obrigatório)"
           >
-            <option value="">Máquina</option>
+            <option value="">Máquina *</option>
             {machines.map((x) => (
               <option key={x.id} value={x.id}>
                 {x.name}
@@ -481,32 +510,58 @@ export function OperatorView() {
               {openProductionLogs.map((log) => (
                 <li
                   key={log.id}
-                  className="row"
                   style={{
-                    flexWrap: "wrap",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "10px 0",
+                    padding: "12px 0",
                     borderBottom: "1px solid #334155",
                   }}
                 >
-                  <span style={{ flex: "1 1 200px" }}>
-                    <strong>{log.lote}</strong>
-                    {log.machine_name ? ` · Máq. ${log.machine_name}` : ""}
-                    {log.platform_name ? ` · ${log.platform_name}` : ""}
-                    <span className="muted" style={{ display: "block", fontSize: "0.85rem" }}>
-                      Início {new Date(log.started_at).toLocaleString("pt-BR")} · {log.metros} m ·{" "}
-                      {log.paineis} painéis
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    className="btn-action btn-end"
-                    disabled={prodLoading}
-                    onClick={() => void doEndLote(log.id)}
-                  >
-                    FINALIZAR ESTE LOTE
-                  </button>
+                  <div className="row" style={{ flexWrap: "wrap", alignItems: "flex-start", gap: 12 }}>
+                    <div style={{ flex: "1 1 200px", minWidth: 0 }}>
+                      <strong>{log.lote}</strong>
+                      {log.machine_name ? ` · Máq. ${log.machine_name}` : ""}
+                      {log.platform_name ? ` · ${log.platform_name}` : ""}
+                      <span className="muted" style={{ display: "block", fontSize: "0.85rem", marginTop: 4 }}>
+                        Início {new Date(log.started_at).toLocaleString("pt-BR")} · {log.metros} m ·{" "}
+                        {log.paineis} painéis
+                      </span>
+                    </div>
+                    <div
+                      className="row"
+                      style={{
+                        flexWrap: "nowrap",
+                        alignItems: "center",
+                        gap: 12,
+                        flex: "0 1 auto",
+                      }}
+                    >
+                      <div style={{ textAlign: "right" }}>
+                        <span className="muted" style={{ display: "block", fontSize: "0.75rem" }}>
+                          Tempo em curso
+                        </span>
+                        <span
+                          style={{
+                            fontSize: "1.5rem",
+                            fontWeight: 700,
+                            fontVariantNumeric: "tabular-nums",
+                            letterSpacing: "0.02em",
+                            color: "#4ade80",
+                            lineHeight: 1.2,
+                          }}
+                        >
+                          {formatElapsedSince(log.started_at)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-action btn-end"
+                        disabled={prodLoading}
+                        style={{ minHeight: 52, alignSelf: "center" }}
+                        onClick={() => void doEndLote(log.id)}
+                      >
+                        FINALIZAR LOTE
+                      </button>
+                    </div>
+                  </div>
                 </li>
               ))}
             </ul>
