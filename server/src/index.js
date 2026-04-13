@@ -34,6 +34,23 @@ const { requireAdmin, requireOperator } = setupAuth(app, db);
 
 const SITUATIONS = ["trabalhando", "parado", "deslocado"];
 const STOP_REASONS = ["falta_servico", "problema"];
+const CATALOG_TABLES = {
+  platforms: {
+    table: "platforms",
+    label: "Plataforma",
+    usageColumn: "platform_id",
+  },
+  machines: {
+    table: "machines",
+    label: "Máquina",
+    usageColumn: "machine_id",
+  },
+  occurrences: {
+    table: "occurrence_reasons",
+    label: "Ocorrência",
+    usageColumn: "occurrence_reason_id",
+  },
+};
 
 function getOpenSession(operatorId) {
   return db
@@ -350,6 +367,79 @@ app.get("/api/catalogs", requireOperator, (_req, res) => {
     .prepare("SELECT id, name FROM occurrence_reasons ORDER BY name")
     .all();
   res.json({ platforms, machines, occurrences });
+});
+
+app.get("/api/admin/catalogs", requireAdmin, (_req, res) => {
+  const platforms = db.prepare("SELECT id, name FROM platforms ORDER BY name").all();
+  const machines = db.prepare("SELECT id, name FROM machines ORDER BY name").all();
+  const occurrences = db
+    .prepare("SELECT id, name FROM occurrence_reasons ORDER BY name")
+    .all();
+  res.json({ platforms, machines, occurrences });
+});
+
+app.post("/api/admin/catalogs/:kind", requireAdmin, (req, res) => {
+  const kind = String(req.params.kind || "");
+  const spec = CATALOG_TABLES[kind];
+  if (!spec) return res.status(400).json({ error: "Catálogo inválido." });
+  const name = String(req.body?.name ?? "").trim();
+  if (!name) return res.status(400).json({ error: "Nome é obrigatório." });
+  try {
+    const ins = db
+      .prepare(`INSERT INTO ${spec.table} (name) VALUES (?)`)
+      .run(name);
+    const created = db
+      .prepare(`SELECT id, name FROM ${spec.table} WHERE id = ?`)
+      .get(ins.lastInsertRowid);
+    return res.status(201).json(created);
+  } catch (e) {
+    if (String(e.message || e).includes("UNIQUE")) {
+      return res.status(409).json({ error: `Já existe ${spec.label.toLowerCase()} com este nome.` });
+    }
+    throw e;
+  }
+});
+
+app.patch("/api/admin/catalogs/:kind/:id", requireAdmin, (req, res) => {
+  const kind = String(req.params.kind || "");
+  const spec = CATALOG_TABLES[kind];
+  if (!spec) return res.status(400).json({ error: "Catálogo inválido." });
+  const id = Number(req.params.id);
+  if (!id) return res.status(400).json({ error: "ID inválido." });
+  const row = db.prepare(`SELECT id, name FROM ${spec.table} WHERE id = ?`).get(id);
+  if (!row) return res.status(404).json({ error: `${spec.label} não encontrada.` });
+  const name = String(req.body?.name ?? "").trim();
+  if (!name) return res.status(400).json({ error: "Nome é obrigatório." });
+  try {
+    db.prepare(`UPDATE ${spec.table} SET name = ? WHERE id = ?`).run(name, id);
+    const updated = db.prepare(`SELECT id, name FROM ${spec.table} WHERE id = ?`).get(id);
+    return res.json(updated);
+  } catch (e) {
+    if (String(e.message || e).includes("UNIQUE")) {
+      return res.status(409).json({ error: `Já existe ${spec.label.toLowerCase()} com este nome.` });
+    }
+    throw e;
+  }
+});
+
+app.delete("/api/admin/catalogs/:kind/:id", requireAdmin, (req, res) => {
+  const kind = String(req.params.kind || "");
+  const spec = CATALOG_TABLES[kind];
+  if (!spec) return res.status(400).json({ error: "Catálogo inválido." });
+  const id = Number(req.params.id);
+  if (!id) return res.status(400).json({ error: "ID inválido." });
+  const row = db.prepare(`SELECT id FROM ${spec.table} WHERE id = ?`).get(id);
+  if (!row) return res.status(404).json({ error: `${spec.label} não encontrada.` });
+  const usage = db
+    .prepare(`SELECT COUNT(*) AS c FROM production_logs WHERE ${spec.usageColumn} = ?`)
+    .get(id);
+  if (usage && Number(usage.c) > 0) {
+    return res.status(400).json({
+      error: `Não é possível excluir: ${spec.label.toLowerCase()} já está em uso na ficha de lotes.`,
+    });
+  }
+  db.prepare(`DELETE FROM ${spec.table} WHERE id = ?`).run(id);
+  return res.json({ ok: true });
 });
 
 app.post("/api/production/start", requireOperator, (req, res) => {

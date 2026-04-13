@@ -46,6 +46,7 @@ export type AdminOperator = Operator & {
 };
 export type Sector = { id: number; name: string };
 export type CatalogItem = { id: number; name: string };
+export type AdminCatalogKind = "platforms" | "machines" | "occurrences";
 
 export type Situation = "trabalhando" | "parado" | "deslocado";
 export type StopReason = "falta_servico" | "problema";
@@ -246,6 +247,70 @@ export async function fetchCatalogs(): Promise<{
   const data = await parseJson(r);
   if (!r.ok) throw new Error((data.error as string) || "Falha ao carregar catálogos");
   return data as { platforms: CatalogItem[]; machines: CatalogItem[]; occurrences: CatalogItem[] };
+}
+
+export async function fetchAdminCatalogs(): Promise<{
+  platforms: CatalogItem[];
+  machines: CatalogItem[];
+  occurrences: CatalogItem[];
+}> {
+  const t = getAdminToken();
+  const r = await fetch(`${base}/api/admin/catalogs`, {
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao carregar catálogos");
+  return data as { platforms: CatalogItem[]; machines: CatalogItem[]; occurrences: CatalogItem[] };
+}
+
+export async function createAdminCatalogItem(
+  kind: AdminCatalogKind,
+  name: string
+): Promise<CatalogItem> {
+  const t = getAdminToken();
+  const r = await fetch(`${base}/api/admin/catalogs/${kind}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(t ? { Authorization: `Bearer ${t}` } : {}),
+    },
+    body: JSON.stringify({ name }),
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao criar item");
+  return data as CatalogItem;
+}
+
+export async function updateAdminCatalogItem(
+  kind: AdminCatalogKind,
+  id: number,
+  name: string
+): Promise<CatalogItem> {
+  const t = getAdminToken();
+  const r = await fetch(`${base}/api/admin/catalogs/${kind}/${id}`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      ...(t ? { Authorization: `Bearer ${t}` } : {}),
+    },
+    body: JSON.stringify({ name }),
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao atualizar item");
+  return data as CatalogItem;
+}
+
+export async function deleteAdminCatalogItem(
+  kind: AdminCatalogKind,
+  id: number
+): Promise<void> {
+  const t = getAdminToken();
+  const r = await fetch(`${base}/api/admin/catalogs/${kind}/${id}`, {
+    method: "DELETE",
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao excluir item");
 }
 
 export async function startProductionLog(body: {

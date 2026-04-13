@@ -15,7 +15,10 @@ import {
 import * as XLSX from "xlsx";
 import {
   clearAdminToken,
+  createAdminCatalogItem,
   createAdminOperator,
+  deleteAdminCatalogItem,
+  fetchAdminCatalogs,
   deleteAdminOperator,
   fetchAdminOperators,
   fetchAdminSessions,
@@ -26,9 +29,12 @@ import {
   getAdminToken,
   loginAdmin,
   setAdminToken,
+  updateAdminCatalogItem,
   updateAdminOperator,
+  type AdminCatalogKind,
   type AdminOperator,
   type AdminStatusRow,
+  type CatalogItem,
   type DashboardData,
   type ReportSummary,
   type ProductionLog,
@@ -190,6 +196,23 @@ export function Dashboard() {
   const [newOp, setNewOp] = useState({ name: "", tempo: "8", pin: "" });
   const [maintErr, setMaintErr] = useState<string | null>(null);
   const [maintBusy, setMaintBusy] = useState(false);
+  const [maintCatalogs, setMaintCatalogs] = useState<{
+    platforms: CatalogItem[];
+    machines: CatalogItem[];
+    occurrences: CatalogItem[];
+  }>({ platforms: [], machines: [], occurrences: [] });
+  const [catalogDrafts, setCatalogDrafts] = useState<
+    Record<AdminCatalogKind, Record<number, string>>
+  >({
+    platforms: {},
+    machines: {},
+    occurrences: {},
+  });
+  const [catalogNew, setCatalogNew] = useState<Record<AdminCatalogKind, string>>({
+    platforms: "",
+    machines: "",
+    occurrences: "",
+  });
 
   const [trajOpId, setTrajOpId] = useState<number | "">("");
   const [trajRows, setTrajRows] = useState<Session[] | null>(null);
@@ -198,14 +221,20 @@ export function Dashboard() {
   const [prodLogs, setProdLogs] = useState<ProductionLog[] | null>(null);
 
   const refreshMaint = useCallback(async () => {
-    const ops = await fetchAdminOperators();
+    const [ops, catalogs] = await Promise.all([fetchAdminOperators(), fetchAdminCatalogs()]);
     setMaintOps(ops);
+    setMaintCatalogs(catalogs);
     setDrafts(() => {
       const d: Record<number, { name: string; tempo: string; pin: string }> = {};
       for (const o of ops) {
         d[o.id] = { name: o.name, tempo: String(o.tempo_disponivel), pin: "" };
       }
       return d;
+    });
+    setCatalogDrafts({
+      platforms: Object.fromEntries(catalogs.platforms.map((x) => [x.id, x.name])),
+      machines: Object.fromEntries(catalogs.machines.map((x) => [x.id, x.name])),
+      occurrences: Object.fromEntries(catalogs.occurrences.map((x) => [x.id, x.name])),
     });
   }, []);
 
@@ -355,6 +384,57 @@ export function Dashboard() {
     setMaintErr(null);
     try {
       await deleteAdminOperator(id);
+      await refreshMaint();
+    } catch (e) {
+      setMaintErr(e instanceof Error ? e.message : "Erro");
+    } finally {
+      setMaintBusy(false);
+    }
+  }
+
+  async function handleCreateCatalog(kind: AdminCatalogKind) {
+    const name = catalogNew[kind].trim();
+    if (!name) {
+      setMaintErr("Preencha o nome para criar o item.");
+      return;
+    }
+    setMaintBusy(true);
+    setMaintErr(null);
+    try {
+      await createAdminCatalogItem(kind, name);
+      setCatalogNew((p) => ({ ...p, [kind]: "" }));
+      await refreshMaint();
+    } catch (e) {
+      setMaintErr(e instanceof Error ? e.message : "Erro");
+    } finally {
+      setMaintBusy(false);
+    }
+  }
+
+  async function handleSaveCatalog(kind: AdminCatalogKind, id: number) {
+    const name = (catalogDrafts[kind]?.[id] ?? "").trim();
+    if (!name) {
+      setMaintErr("Nome não pode ficar vazio.");
+      return;
+    }
+    setMaintBusy(true);
+    setMaintErr(null);
+    try {
+      await updateAdminCatalogItem(kind, id, name);
+      await refreshMaint();
+    } catch (e) {
+      setMaintErr(e instanceof Error ? e.message : "Erro");
+    } finally {
+      setMaintBusy(false);
+    }
+  }
+
+  async function handleDeleteCatalog(kind: AdminCatalogKind, id: number, label: string) {
+    if (!confirm(`Excluir "${label}"?`)) return;
+    setMaintBusy(true);
+    setMaintErr(null);
+    try {
+      await deleteAdminCatalogItem(kind, id);
       await refreshMaint();
     } catch (e) {
       setMaintErr(e instanceof Error ? e.message : "Erro");
@@ -1026,6 +1106,93 @@ export function Dashboard() {
               </tbody>
             </table>
           </div>
+
+          <hr style={{ borderColor: "#334155", margin: "24px 0" }} />
+          <h2 style={{ marginTop: 0 }}>Catálogos da ficha digital</h2>
+          <p className="muted" style={{ marginTop: 0 }}>
+            Itens disponíveis no login do operador para Plataforma, Máquina e Ocorrência.
+          </p>
+          {(
+            [
+              ["platforms", "Plataformas"],
+              ["machines", "Máquinas"],
+              ["occurrences", "Ocorrências"],
+            ] as [AdminCatalogKind, string][]
+          ).map(([kind, title]) => (
+            <div key={kind} style={{ marginTop: 16 }}>
+              <h3 style={{ marginBottom: 8, fontSize: "1rem" }}>{title}</h3>
+              <div className="row" style={{ gap: 8, alignItems: "flex-end", flexWrap: "wrap" }}>
+                <input
+                  className="select-big"
+                  style={{ minWidth: 220 }}
+                  placeholder={`Nova ${title.slice(0, -1).toLowerCase()}`}
+                  value={catalogNew[kind]}
+                  onChange={(e) => setCatalogNew((p) => ({ ...p, [kind]: e.target.value }))}
+                />
+                <button
+                  type="button"
+                  className="btn-action btn-work"
+                  disabled={maintBusy}
+                  onClick={() => void handleCreateCatalog(kind)}
+                >
+                  Adicionar
+                </button>
+              </div>
+              <div className="table-wrap" style={{ marginTop: 8 }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Nome</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {maintCatalogs[kind].map((item) => (
+                      <tr key={item.id}>
+                        <td>
+                          <input
+                            className="select-big"
+                            value={catalogDrafts[kind]?.[item.id] ?? item.name}
+                            onChange={(e) =>
+                              setCatalogDrafts((p) => ({
+                                ...p,
+                                [kind]: { ...p[kind], [item.id]: e.target.value },
+                              }))
+                            }
+                          />
+                        </td>
+                        <td style={{ whiteSpace: "nowrap" }}>
+                          <button
+                            type="button"
+                            className="btn-action btn-work"
+                            disabled={maintBusy}
+                            onClick={() => void handleSaveCatalog(kind, item.id)}
+                          >
+                            Guardar
+                          </button>{" "}
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            disabled={maintBusy}
+                            onClick={() => void handleDeleteCatalog(kind, item.id, item.name)}
+                          >
+                            Excluir
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {maintCatalogs[kind].length === 0 && (
+                      <tr>
+                        <td colSpan={2} className="muted">
+                          Sem itens.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>
