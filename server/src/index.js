@@ -640,6 +640,7 @@ app.post("/api/production/start", requireOperator, (req, res) => {
   }
 
   const t = nowIso();
+  const openSessionBefore = getOpenSession(operatorId);
   const ins = db
     .prepare(
       `INSERT INTO production_logs
@@ -660,8 +661,17 @@ app.post("/api/production/start", requireOperator, (req, res) => {
       occurrenceNote,
       t
     );
+  if (!openSessionBefore) {
+    db.prepare(
+      `INSERT INTO sessions (operator_id, sector_id, situation, stop_reason, destination_sector_id, started_at)
+       VALUES (?, ?, 'trabalhando', NULL, NULL, ?)`
+    ).run(operatorId, sectorId, t);
+  }
   const created = db.prepare(`${productionLogSelectSql()} WHERE p.id = ?`).get(ins.lastInsertRowid);
-  res.status(201).json({ log: created });
+  res.status(201).json({
+    log: created,
+    sessionAutoStarted: !openSessionBefore,
+  });
 });
 
 app.post("/api/production/end", requireOperator, (req, res) => {

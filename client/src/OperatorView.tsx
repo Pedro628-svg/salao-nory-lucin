@@ -260,7 +260,7 @@ export function OperatorView() {
     setProdLoading(true);
     setProdMsg(null);
     try {
-      await startProductionLog({
+      const started = await startProductionLog({
         sectorId: sectorId as number,
         lote,
         metros,
@@ -273,7 +273,12 @@ export function OperatorView() {
           : undefined,
         occurrenceNote: prodForm.occurrenceNote.trim() || undefined,
       });
-      setProdMsg({ type: "ok", text: "Lote iniciado. Pode iniciar outro (use Máquina diferente se forem várias ao mesmo tempo)." });
+      setProdMsg({
+        type: "ok",
+        text: started.sessionAutoStarted
+          ? "Lote iniciado. «Trabalhando» foi registado automaticamente neste setor."
+          : "Lote iniciado. Pode iniciar outro numa máquina diferente.",
+      });
       setProdForm((p) => ({ ...p, lote: "", metros: "", paineis: "" }));
       await refresh();
     } catch (e) {
@@ -410,6 +415,11 @@ export function OperatorView() {
         <p className="muted" style={{ marginTop: 0 }}>
           <strong>Máquina é obrigatória.</strong> Pode ter vários lotes abertos ao mesmo tempo — cada um
           numa máquina diferente. Não é permitido dois lotes abertos na mesma máquina.
+          <br />
+          Se <strong>não</strong> tiver nenhuma atividade aberta em &quot;Situação agora&quot;, ao
+          carregar em <strong>Iniciar lote</strong> o sistema regista automaticamente{" "}
+          <strong>Trabalhando</strong> neste setor — não precisa tocar em &quot;Iniciar trabalho&quot;
+          antes.
         </p>
         <div className="row" style={{ flexWrap: "wrap", gap: 10 }}>
           <input
@@ -572,6 +582,12 @@ export function OperatorView() {
 
       <div className="card">
         <h2>Ações (toque grande)</h2>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Estes botões mudam a <strong>situação</strong> (trabalhando, parado, deslocado). Se já tiver
+          sessão aberta, use-os normalmente. Só precisa de <strong>Iniciar trabalho</strong> no início
+          do turno se <strong>não</strong> for começar direto por <strong>Iniciar lote</strong> (a ficha
+          pode abrir &quot;Trabalhando&quot; sozinha).
+        </p>
         <div className="btn-grid">
           <button
             type="button"

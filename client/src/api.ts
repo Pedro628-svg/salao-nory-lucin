@@ -371,7 +371,7 @@ export async function startProductionLog(body: {
   conserto?: boolean;
   occurrenceReasonId?: number;
   occurrenceNote?: string;
-}): Promise<{ log: ProductionLog }> {
+}): Promise<{ log: ProductionLog; sessionAutoStarted?: boolean }> {
   const t = getOperatorToken();
   const r = await fetch(`${base}/api/production/start`, {
     method: "POST",
@@ -383,7 +383,7 @@ export async function startProductionLog(body: {
   });
   const data = await parseJson(r);
   if (!r.ok) throw new Error((data.error as string) || "Erro ao iniciar lote");
-  return data as { log: ProductionLog };
+  return data as { log: ProductionLog; sessionAutoStarted?: boolean };
 }
 
 export async function endProductionLog(logId: number): Promise<{ log: ProductionLog }> {
