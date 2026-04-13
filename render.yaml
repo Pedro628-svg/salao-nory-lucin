@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: controle-tempo-producao
+    env: node
+    plan: starter
+    region: oregon
+    autoDeploy: true
+    buildCommand: npm install --prefix server && npm install --prefix client && npm run build --prefix client
+    startCommand: npm run start --prefix server
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: OPERATOR_DEFAULT_PIN
+        value: "1234"
+      - key: DATA_DIR
+        value: /var/data
+    disk:
+      name: dados-producao
+      mountPath: /var/data
+      sizeGB: 1

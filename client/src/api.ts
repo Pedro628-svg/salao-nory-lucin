@@ -1,0 +1,327 @@
+const base = "";
+
+export const STORAGE_OP_TOKEN = "producao_op_jwt";
+export const STORAGE_ADMIN_TOKEN = "producao_admin_jwt";
+
+export function getOperatorToken(): string | null {
+  return sessionStorage.getItem(STORAGE_OP_TOKEN);
+}
+
+export function setOperatorToken(t: string) {
+  sessionStorage.setItem(STORAGE_OP_TOKEN, t);
+}
+
+export function clearOperatorToken() {
+  sessionStorage.removeItem(STORAGE_OP_TOKEN);
+}
+
+export function getAdminToken(): string | null {
+  return sessionStorage.getItem(STORAGE_ADMIN_TOKEN);
+}
+
+export function setAdminToken(t: string) {
+  sessionStorage.setItem(STORAGE_ADMIN_TOKEN, t);
+}
+
+export function clearAdminToken() {
+  sessionStorage.removeItem(STORAGE_ADMIN_TOKEN);
+}
+
+async function parseJson(r: Response): Promise<{ error?: string } & Record<string, unknown>> {
+  try {
+    return await r.json();
+  } catch {
+    return {};
+  }
+}
+
+export type Operator = {
+  id: number;
+  name: string;
+};
+
+export type AdminOperator = Operator & {
+  tempo_disponivel: number;
+  hasPin: boolean;
+};
+export type Sector = { id: number; name: string };
+
+export type Situation = "trabalhando" | "parado" | "deslocado";
+export type StopReason = "falta_servico" | "problema";
+
+export type Session = {
+  id: number;
+  operator_id: number;
+  sector_id: number;
+  situation: Situation;
+  stop_reason: StopReason | null;
+  destination_sector_id: number | null;
+  started_at: string;
+  ended_at: string | null;
+  duration_minutes: number | null;
+  operator_name?: string;
+  sector_name?: string;
+  destination_name?: string | null;
+  /** Minutos da sessão dentro do intervalo pedido (relatórios). */
+  minutes?: number;
+  /** Sessão aberta: minutos desde o início (só /api/status). */
+  minutesOpenSoFar?: number;
+};
+
+export async function loginOperator(
+  operatorId: number,
+  pin: string
+): Promise<{ token: string; operator: Operator }> {
+  const r = await fetch(`${base}/api/auth/operator`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ operatorId, pin }),
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha no login");
+  return data as { token: string; operator: Operator };
+}
+
+export async function loginAdmin(password: string): Promise<{ token: string }> {
+  const r = await fetch(`${base}/api/auth/admin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password }),
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha no login");
+  return data as { token: string };
+}
+
+export async function fetchOperators(): Promise<Operator[]> {
+  const r = await fetch(`${base}/api/operators`);
+  if (!r.ok) throw new Error("Falha ao carregar operadores");
+  return r.json();
+}
+
+export async function fetchAdminOperators(): Promise<AdminOperator[]> {
+  const t = getAdminToken();
+  const r = await fetch(`${base}/api/admin/operators`, {
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao carregar operadores");
+  return data as unknown as AdminOperator[];
+}
+
+export async function createAdminOperator(body: {
+  name: string;
+  tempo_disponivel?: number;
+  pin: string;
+}): Promise<AdminOperator> {
+  const t = getAdminToken();
+  const r = await fetch(`${base}/api/operators`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(t ? { Authorization: `Bearer ${t}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao criar operador");
+  return data as AdminOperator;
+}
+
+export async function updateAdminOperator(
+  id: number,
+  body: Partial<{ name: string; tempo_disponivel: number; pin: string }>
+): Promise<AdminOperator> {
+  const t = getAdminToken();
+  const r = await fetch(`${base}/api/operators/${id}`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      ...(t ? { Authorization: `Bearer ${t}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao atualizar");
+  return data as AdminOperator;
+}
+
+export async function deleteAdminOperator(id: number): Promise<void> {
+  const t = getAdminToken();
+  const r = await fetch(`${base}/api/operators/${id}`, {
+    method: "DELETE",
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao excluir");
+}
+
+export type AdminStatusRow = {
+  operator: { id: number; name: string; tempo_disponivel: number };
+  current: Session | null;
+};
+
+export async function fetchAdminStatus(): Promise<AdminStatusRow[]> {
+  const t = getAdminToken();
+  const r = await fetch(`${base}/api/status`, {
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao carregar estado em tempo real");
+  return data as unknown as AdminStatusRow[];
+}
+
+export async function fetchAdminSessions(
+  from: string,
+  to: string,
+  operatorId: number
+): Promise<Session[]> {
+  const t = getAdminToken();
+  const q = new URLSearchParams({ from, to, operatorId: String(operatorId) });
+  const r = await fetch(`${base}/api/sessions?${q}`, {
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao carregar sessões");
+  return data as unknown as Session[];
+}
+
+export async function fetchSectors(): Promise<Sector[]> {
+  const r = await fetch(`${base}/api/sectors`);
+  if (!r.ok) throw new Error("Falha ao carregar setores");
+  return r.json();
+}
+
+export async function fetchMe(): Promise<{ operator: Operator; current: Session | null }> {
+  const t = getOperatorToken();
+  const r = await fetch(`${base}/api/me`, {
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao carregar seu status");
+  return data as { operator: Operator; current: Session | null };
+}
+
+export async function startActivity(body: {
+  sectorId: number;
+  situation: Situation;
+  stopReason?: StopReason;
+  destinationSectorId?: number;
+}): Promise<{ closedPreviousId: number | null; session: Session }> {
+  const t = getOperatorToken();
+  const r = await fetch(`${base}/api/activity/start`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(t ? { Authorization: `Bearer ${t}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Erro ao iniciar");
+  return data as { closedPreviousId: number | null; session: Session };
+}
+
+export async function endActivity(): Promise<{ session: Session }> {
+  const t = getOperatorToken();
+  const r = await fetch(`${base}/api/activity/end`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(t ? { Authorization: `Bearer ${t}` } : {}),
+    },
+    body: JSON.stringify({}),
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Erro ao finalizar");
+  return data as { session: Session };
+}
+
+export type ReportSummary = {
+  from: string;
+  to: string;
+  operators: {
+    operator: Operator;
+    productive: number;
+    stoppedNoService: number;
+    stoppedProblem: number;
+    stoppedOther: number;
+    travel: number;
+    total: number;
+    tempo_disponivel_h_dia: number;
+    minutos_disponiveis_periodo: number;
+    eficiencia_carga_percent: number;
+    productivity: number | null;
+    realEfficiency: number | null;
+  }[];
+  sectors: {
+    sector: Sector;
+    productive: number;
+    stoppedNoService: number;
+    stoppedProblem: number;
+    stoppedOther: number;
+    travel: number;
+    total: number;
+    productivity: number | null;
+  }[];
+};
+
+export async function fetchReportSummary(
+  from: string,
+  to: string
+): Promise<ReportSummary> {
+  const t = getAdminToken();
+  const q = new URLSearchParams({ from, to });
+  const r = await fetch(`${base}/api/reports/summary?${q}`, {
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha no relatório");
+  return data as ReportSummary;
+}
+
+export type DashboardData = {
+  from: string;
+  to: string;
+  ranking: {
+    operator: Operator;
+    productiveMinutes: number;
+    productivity: number | null;
+    realEfficiency: number | null;
+    totalMinutes: number;
+    tempo_disponivel_h_dia: number;
+    /** Minutos disponíveis no período (h/dia cadastro × dias do intervalo). */
+    minutos_disponiveis_periodo: number;
+    eficiencia_carga_percent: number;
+  }[];
+  bottleneckSectors: {
+    sector: Sector;
+    stopRatio: number;
+    travelRatio: number;
+    productiveRatio: number;
+    totalMinutes: number;
+  }[];
+  stoppedAlerts: {
+    operator: Operator;
+    since: string;
+    minutesSoFar: number;
+    reason: StopReason | null;
+    sector: string;
+  }[];
+};
+
+export async function fetchDashboard(
+  from?: string,
+  to?: string
+): Promise<DashboardData> {
+  const t = getAdminToken();
+  const q = new URLSearchParams();
+  if (from) q.set("from", from);
+  if (to) q.set("to", to);
+  const r = await fetch(`${base}/api/dashboard?${q}`, {
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha no dashboard");
+  return data as DashboardData;
+}

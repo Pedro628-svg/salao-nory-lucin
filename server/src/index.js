@@ -1,0 +1,686 @@
+import express from "express";
+import cors from "cors";
+import bcrypt from "bcryptjs";
+import { existsSync } from "fs";
+import { dirname, join } from "path";
+import { fileURLToPath } from "url";
+import { initDb } from "./db.js";
+import { setupAuth } from "./auth.js";
+import {
+  minutesBetween,
+  nowIso,
+  overlapMinutes,
+  classifySession,
+  productivityRatio,
+  realEfficiencyRatio,
+} from "./metrics.js";
+import {
+  minutosDisponiveisPorDiaEfetivo,
+  cargaOperadorNoPeriodo,
+  eficienciaVsCargaOperador,
+} from "./operatorMetrics.js";
+
+const db = await initDb();
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true });
+});
+
+const { requireAdmin, requireOperator } = setupAuth(app, db);
+
+const SITUATIONS = ["trabalhando", "parado", "deslocado"];
+const STOP_REASONS = ["falta_servico", "problema"];
+
+function getOpenSession(operatorId) {
+  return db
+    .prepare(
+      `SELECT s.*, o.name AS operator_name, sec.name AS sector_name,
+              ds.name AS destination_name
+       FROM sessions s
+       JOIN operators o ON o.id = s.operator_id
+       JOIN sectors sec ON sec.id = s.sector_id
+       LEFT JOIN sectors ds ON ds.id = s.destination_sector_id
+       WHERE s.operator_id = ? AND s.ended_at IS NULL
+       ORDER BY s.id DESC LIMIT 1`
+    )
+    .get(operatorId);
+}
+
+function closeSession(sessionId, endIso) {
+  const row = db.prepare("SELECT started_at FROM sessions WHERE id = ?").get(sessionId);
+  if (!row) return null;
+  const dur = minutesBetween(row.started_at, endIso);
+  db.prepare(
+    `UPDATE sessions SET ended_at = ?, duration_minutes = ? WHERE id = ?`
+  ).run(endIso, dur, sessionId);
+  return dur;
+}
+
+/** Fecha sessão aberta do operador e abre nova (mudança de atividade) */
+app.post("/api/activity/start", requireOperator, (req, res) => {
+  const opId = req.operatorId;
+  const { sectorId, situation, stopReason, destinationSectorId } = req.body || {};
+
+  const secId = Number(sectorId);
+  if (!secId || !SITUATIONS.includes(situation)) {
+    return res.status(400).json({ error: "sectorId e situation válidos são obrigatórios." });
+  }
+
+  if (situation === "parado") {
+    if (!STOP_REASONS.includes(stopReason)) {
+      return res.status(400).json({ error: "Parado exige motivo: falta_servico ou problema." });
+    }
+  } else if (stopReason) {
+    return res.status(400).json({ error: "Motivo só aplica quando situação é parado." });
+  }
+
+  if (situation === "deslocado") {
+    const dest = Number(destinationSectorId);
+    if (!dest) {
+      return res.status(400).json({ error: "Deslocado exige destinationSectorId." });
+    }
+    if (dest === secId) {
+      return res.status(400).json({ error: "Destino deve ser diferente do setor atual." });
+    }
+  } else if (destinationSectorId) {
+    return res.status(400).json({ error: "Destino só aplica quando situação é deslocado." });
+  }
+
+  const op = db.prepare("SELECT id FROM operators WHERE id = ?").get(opId);
+  const sec = db.prepare("SELECT id FROM sectors WHERE id = ?").get(secId);
+  if (!op || !sec) return res.status(404).json({ error: "Operador ou setor inválido." });
+
+  if (situation === "deslocado") {
+    const dest = Number(destinationSectorId);
+    const dsec = db.prepare("SELECT id FROM sectors WHERE id = ?").get(dest);
+    if (!dsec) return res.status(404).json({ error: "Setor destino inválido." });
+  }
+
+  const t = nowIso();
+  const open = getOpenSession(opId);
+  if (open) closeSession(open.id, t);
+
+  const destId =
+    situation === "deslocado" ? Number(destinationSectorId) : null;
+  const reason = situation === "parado" ? stopReason : null;
+
+  const info = db
+    .prepare(
+      `INSERT INTO sessions (operator_id, sector_id, situation, stop_reason, destination_sector_id, started_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run(opId, secId, situation, reason, destId, t);
+
+  const created = db
+    .prepare(
+      `SELECT s.*, o.name AS operator_name, sec.name AS sector_name,
+              ds.name AS destination_name
+       FROM sessions s
+       JOIN operators o ON o.id = s.operator_id
+       JOIN sectors sec ON sec.id = s.sector_id
+       LEFT JOIN sectors ds ON ds.id = s.destination_sector_id
+       WHERE s.id = ?`
+    )
+    .get(info.lastInsertRowid);
+
+  res.json({ closedPreviousId: open?.id ?? null, session: created });
+});
+
+app.post("/api/activity/end", requireOperator, (req, res) => {
+  const operatorId = req.operatorId;
+
+  const open = getOpenSession(operatorId);
+  if (!open) return res.status(400).json({ error: "Não há atividade aberta para este operador." });
+
+  const t = nowIso();
+  closeSession(open.id, t);
+  const updated = db
+    .prepare(
+      `SELECT s.*, o.name AS operator_name, sec.name AS sector_name,
+              ds.name AS destination_name
+       FROM sessions s
+       JOIN operators o ON o.id = s.operator_id
+       JOIN sectors sec ON sec.id = s.sector_id
+       LEFT JOIN sectors ds ON ds.id = s.destination_sector_id
+       WHERE s.id = ?`
+    )
+    .get(open.id);
+
+  res.json({ session: updated });
+});
+
+/** Lista mínima para login do operador (público). */
+app.get("/api/operators", (_req, res) => {
+  const rows = db.prepare(`SELECT id, name FROM operators ORDER BY name`).all();
+  res.json(rows);
+});
+
+/** Lista completa para gestão: carga horária diária e se tem PIN. */
+app.get("/api/admin/operators", requireAdmin, (_req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT id, name, tempo_disponivel, minutos_disponiveis_dia FROM operators ORDER BY name`
+    )
+    .all();
+  const out = rows.map((r) => {
+    const pin = db
+      .prepare("SELECT operator_id FROM operator_pin WHERE operator_id = ?")
+      .get(r.id);
+    return {
+      id: r.id,
+      name: r.name,
+      tempo_disponivel: r.tempo_disponivel ?? 8,
+      minutos_disponiveis_dia:
+        r.minutos_disponiveis_dia != null ? Number(r.minutos_disponiveis_dia) : null,
+      hasPin: !!pin,
+    };
+  });
+  res.json(out);
+});
+
+app.post("/api/operators", requireAdmin, (req, res) => {
+  const name = String(req.body?.name ?? "").trim();
+  if (!name) return res.status(400).json({ error: "Nome é obrigatório." });
+  let tempo = Number(req.body?.tempo_disponivel);
+  if (Number.isNaN(tempo) || tempo < 0 || tempo > 24) tempo = 8;
+  const pin = typeof req.body?.pin === "string" ? req.body.pin : "";
+  if (pin.length < 4) {
+    return res.status(400).json({ error: "PIN com mínimo 4 caracteres é obrigatório." });
+  }
+  let minutosDia = null;
+  if (req.body?.minutos_disponiveis_dia != null && req.body?.minutos_disponiveis_dia !== "") {
+    const m = Number(req.body.minutos_disponiveis_dia);
+    if (Number.isNaN(m) || m <= 0 || m > 1440) {
+      return res.status(400).json({
+        error: "minutos_disponiveis_dia: use um valor entre 1 e 1440 ou omita o campo.",
+      });
+    }
+    minutosDia = m;
+  }
+  let ins;
+  try {
+    ins = db
+      .prepare(
+        `INSERT INTO operators (name, tempo_disponivel, tempo_produzido, pecas_produzidas, minutos_disponiveis_dia)
+         VALUES (?, ?, 0, 0, ?)`
+      )
+      .run(name, tempo, minutosDia);
+  } catch (e) {
+    if (String(e.message || e).includes("UNIQUE")) {
+      return res.status(409).json({ error: "Já existe operador com este nome." });
+    }
+    throw e;
+  }
+  const id = ins.lastInsertRowid;
+  const hash = bcrypt.hashSync(pin, 10);
+  db.prepare(`INSERT INTO operator_pin (operator_id, pin_hash) VALUES (?, ?)`).run(id, hash);
+  res.status(201).json({
+    id,
+    name,
+    tempo_disponivel: tempo,
+    minutos_disponiveis_dia: minutosDia,
+    hasPin: true,
+  });
+});
+
+/** Atualiza nome, horas/dia e/ou PIN (gestão). */
+app.patch("/api/operators/:id", requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  if (!id) return res.status(400).json({ error: "ID inválido." });
+  const row = db
+    .prepare(`SELECT id, name, tempo_disponivel, minutos_disponiveis_dia FROM operators WHERE id = ?`)
+    .get(id);
+  if (!row) return res.status(404).json({ error: "Operador não encontrado." });
+
+  const b = req.body || {};
+  const name =
+    b.name !== undefined && b.name !== null ? String(b.name).trim() : row.name;
+  if (!name) return res.status(400).json({ error: "Nome inválido." });
+
+  let tempo_disponivel = row.tempo_disponivel ?? 8;
+  if (b.tempo_disponivel !== undefined && b.tempo_disponivel !== null) {
+    tempo_disponivel = Number(b.tempo_disponivel);
+    if (Number.isNaN(tempo_disponivel) || tempo_disponivel < 0 || tempo_disponivel > 24) {
+      return res.status(400).json({ error: "tempo_disponivel inválido (0–24 h/dia)." });
+    }
+  }
+
+  let minutos_disponiveis_dia = row.minutos_disponiveis_dia;
+  if (Object.prototype.hasOwnProperty.call(b, "minutos_disponiveis_dia")) {
+    const raw = b.minutos_disponiveis_dia;
+    if (raw === null || raw === "") {
+      minutos_disponiveis_dia = null;
+    } else {
+      const m = Number(raw);
+      if (Number.isNaN(m) || m <= 0 || m > 1440) {
+        return res.status(400).json({
+          error: "minutos_disponiveis_dia: use 1–1440 ou vazio para usar só horas/dia.",
+        });
+      }
+      minutos_disponiveis_dia = m;
+    }
+  }
+
+  try {
+    db.prepare(
+      `UPDATE operators SET name = ?, tempo_disponivel = ?, minutos_disponiveis_dia = ? WHERE id = ?`
+    ).run(name, tempo_disponivel, minutos_disponiveis_dia, id);
+  } catch (e) {
+    if (String(e.message || e).includes("UNIQUE")) {
+      return res.status(409).json({ error: "Já existe outro operador com este nome." });
+    }
+    throw e;
+  }
+
+  if (typeof b.pin === "string" && b.pin.length >= 4) {
+    const hash = bcrypt.hashSync(b.pin, 10);
+    const exists = db.prepare("SELECT operator_id FROM operator_pin WHERE operator_id = ?").get(id);
+    if (exists) {
+      db.prepare(`UPDATE operator_pin SET pin_hash = ? WHERE operator_id = ?`).run(hash, id);
+    } else {
+      db.prepare(`INSERT INTO operator_pin (operator_id, pin_hash) VALUES (?, ?)`).run(id, hash);
+    }
+  }
+
+  const updated = db
+    .prepare(`SELECT id, name, tempo_disponivel, minutos_disponiveis_dia FROM operators WHERE id = ?`)
+    .get(id);
+  const pinRow = db.prepare("SELECT operator_id FROM operator_pin WHERE operator_id = ?").get(id);
+  res.json({
+    ...updated,
+    tempo_disponivel: updated.tempo_disponivel ?? 8,
+    minutos_disponiveis_dia:
+      updated.minutos_disponiveis_dia != null ? Number(updated.minutos_disponiveis_dia) : null,
+    hasPin: !!pinRow,
+  });
+});
+
+app.delete("/api/operators/:id", requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  if (!id) return res.status(400).json({ error: "ID inválido." });
+  const row = db.prepare("SELECT id FROM operators WHERE id = ?").get(id);
+  if (!row) return res.status(404).json({ error: "Operador não encontrado." });
+  if (getOpenSession(id)) {
+    return res.status(400).json({
+      error:
+        "Não é possível excluir: há sessão aberta. Peça ao operador para encerrar a atividade.",
+    });
+  }
+  const c = db.prepare("SELECT COUNT(*) AS c FROM sessions WHERE operator_id = ?").get(id);
+  if (c && Number(c.c) > 0) {
+    return res.status(400).json({
+      error: "Não é possível excluir: existe histórico de sessões para este operador.",
+    });
+  }
+  db.prepare("DELETE FROM operator_pin WHERE operator_id = ?").run(id);
+  db.prepare("DELETE FROM operators WHERE id = ?").run(id);
+  res.json({ ok: true });
+});
+
+app.get("/api/sectors", (_req, res) => {
+  res.json(db.prepare("SELECT id, name FROM sectors ORDER BY name").all());
+});
+
+app.get("/api/me", requireOperator, (req, res) => {
+  const op = db
+    .prepare("SELECT id, name FROM operators WHERE id = ?")
+    .get(req.operatorId);
+  const current = getOpenSession(req.operatorId);
+  res.json({ operator: op, current: current || null });
+});
+
+app.get("/api/status", requireAdmin, (_req, res) => {
+  const operators = db
+    .prepare(
+      `SELECT id, name, tempo_disponivel, minutos_disponiveis_dia FROM operators ORDER BY name`
+    )
+    .all();
+  const t = nowIso();
+  const list = operators.map((o) => {
+    const open = getOpenSession(o.id);
+    const minutosCargaDia = minutosDisponiveisPorDiaEfetivo(
+      o.minutos_disponiveis_dia,
+      o.tempo_disponivel ?? 8
+    );
+    return {
+      operator: {
+        id: o.id,
+        name: o.name,
+        tempo_disponivel: o.tempo_disponivel ?? 8,
+        minutos_disponiveis_dia:
+          o.minutos_disponiveis_dia != null ? Number(o.minutos_disponiveis_dia) : null,
+        minutos_carga_dia: Math.round(minutosCargaDia * 10) / 10,
+      },
+      current: open
+        ? { ...open, minutesOpenSoFar: minutesBetween(open.started_at, t) }
+        : null,
+    };
+  });
+  res.json(list);
+});
+
+function sessionRowToMinutes(row, asOfIso) {
+  const end = row.ended_at || asOfIso;
+  const m =
+    row.duration_minutes != null && row.ended_at
+      ? row.duration_minutes
+      : minutesBetween(row.started_at, end);
+  return { ...row, minutes: m };
+}
+
+function sessionMinutesInRange(row, fromIso, toIso, asOfIso) {
+  const m = overlapMinutes(row.started_at, row.ended_at, fromIso, toIso, asOfIso);
+  return { ...row, minutes: m };
+}
+
+/** Lista sessões no intervalo [from, to] ISO; inclui abertas cortadas em `to` */
+app.get("/api/sessions", requireAdmin, (req, res) => {
+  const { from, to, operatorId } = req.query;
+  if (!from || !to) {
+    return res.status(400).json({ error: "Query from e to (ISO) são obrigatórios." });
+  }
+  let sql = `
+    SELECT s.*, o.name AS operator_name, sec.name AS sector_name,
+           ds.name AS destination_name
+    FROM sessions s
+    JOIN operators o ON o.id = s.operator_id
+    JOIN sectors sec ON sec.id = s.sector_id
+    LEFT JOIN sectors ds ON ds.id = s.destination_sector_id
+    WHERE s.started_at < ? AND (s.ended_at IS NULL OR s.ended_at > ?)
+  `;
+  const params = [to, from];
+  if (operatorId) {
+    sql += " AND s.operator_id = ?";
+    params.push(Number(operatorId));
+  }
+  sql += " ORDER BY s.started_at ASC";
+  const rows = db.prepare(sql).all(...params);
+  const asOf = to;
+  res.json(rows.map((r) => sessionMinutesInRange(r, from, to, asOf)));
+});
+
+app.get("/api/reports/summary", requireAdmin, (req, res) => {
+  const { from, to } = req.query;
+  if (!from || !to) {
+    return res.status(400).json({ error: "Query from e to (ISO) são obrigatórios." });
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT s.*, o.name AS operator_name, sec.name AS sector_name,
+              ds.name AS destination_name
+       FROM sessions s
+       JOIN operators o ON o.id = s.operator_id
+       JOIN sectors sec ON sec.id = s.sector_id
+       LEFT JOIN sectors ds ON ds.id = s.destination_sector_id
+       WHERE s.started_at < ? AND (s.ended_at IS NULL OR s.ended_at > ?)
+       ORDER BY s.started_at ASC`
+    )
+    .all(to, from);
+
+  const asOf = to;
+  const operators = db
+    .prepare(
+      `SELECT id, name, tempo_disponivel, minutos_disponiveis_dia FROM operators ORDER BY name`
+    )
+    .all();
+  const sectors = db.prepare("SELECT id, name FROM sectors ORDER BY name").all();
+
+  const byOperator = {};
+  for (const o of operators) {
+    byOperator[o.id] = {
+      operator: { id: o.id, name: o.name },
+      tempo_disponivel_h_dia: o.tempo_disponivel ?? 8,
+      minutos_disponiveis_dia:
+        o.minutos_disponiveis_dia != null ? Number(o.minutos_disponiveis_dia) : null,
+      productive: 0,
+      stoppedNoService: 0,
+      stoppedProblem: 0,
+      stoppedOther: 0,
+      travel: 0,
+      total: 0,
+    };
+  }
+
+  const bySector = {};
+  for (const s of sectors) {
+    bySector[s.id] = {
+      sector: s,
+      productive: 0,
+      stoppedNoService: 0,
+      stoppedProblem: 0,
+      stoppedOther: 0,
+      travel: 0,
+      total: 0,
+    };
+  }
+
+  for (const r of rows) {
+    const m = sessionMinutesInRange(r, from, to, asOf);
+    const c = classifySession(m);
+    const oid = r.operator_id;
+    const sid = r.sector_id;
+    if (byOperator[oid]) {
+      byOperator[oid].productive += c.productive;
+      byOperator[oid].stoppedNoService += c.stoppedNoPenalty;
+      byOperator[oid].stoppedProblem += c.stoppedProblem;
+      byOperator[oid].stoppedOther += c.stoppedOther;
+      byOperator[oid].travel += c.travel;
+      byOperator[oid].total += c.total;
+    }
+    if (bySector[sid]) {
+      bySector[sid].productive += c.productive;
+      bySector[sid].stoppedNoService += c.stoppedNoPenalty;
+      bySector[sid].stoppedProblem += c.stoppedProblem;
+      bySector[sid].stoppedOther += c.stoppedOther;
+      bySector[sid].travel += c.travel;
+      bySector[sid].total += c.total;
+    }
+  }
+
+  const operatorSummaries = Object.values(byOperator).map((x) => {
+    const opCad = {
+      tempo_disponivel: x.tempo_disponivel_h_dia,
+      minutos_disponiveis_dia: x.minutos_disponiveis_dia,
+    };
+    const carga = cargaOperadorNoPeriodo(opCad, from, to);
+    const eficiencia_carga_percent = eficienciaVsCargaOperador(x.productive, opCad, from, to);
+    return {
+      operator: x.operator,
+      productive: x.productive,
+      stoppedNoService: x.stoppedNoService,
+      stoppedProblem: x.stoppedProblem,
+      stoppedOther: x.stoppedOther,
+      travel: x.travel,
+      total: x.total,
+      tempo_disponivel_h_dia: x.tempo_disponivel_h_dia,
+      minutos_disponiveis_dia_cadastro: x.minutos_disponiveis_dia,
+      minutos_disponiveis_por_dia: carga.minutos_disponiveis_por_dia,
+      minutos_disponiveis_periodo: carga.minutos_disponiveis_periodo,
+      eficiencia_carga_percent,
+      productivity: productivityRatio(x.productive, x.total),
+      realEfficiency: realEfficiencyRatio(
+        x.productive,
+        x.total,
+        x.stoppedNoService
+      ),
+    };
+  });
+
+  const sectorSummaries = Object.values(bySector).map((x) => ({
+    ...x,
+    productivity: productivityRatio(x.productive, x.total),
+  }));
+
+  res.json({
+    from,
+    to,
+    operators: operatorSummaries,
+    sectors: sectorSummaries,
+  });
+});
+
+/** Dashboard: alertas parado, ranking, gargalos */
+app.get("/api/dashboard", requireAdmin, (req, res) => {
+  const { from, to } = req.query;
+  const end = to || nowIso();
+  const start =
+    from ||
+    new Date(new Date(end).getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
+
+  const summary = db
+    .prepare(
+      `SELECT s.*, o.name AS operator_name, sec.name AS sector_name,
+              ds.name AS destination_name
+       FROM sessions s
+       JOIN operators o ON o.id = s.operator_id
+       JOIN sectors sec ON sec.id = s.sector_id
+       LEFT JOIN sectors ds ON ds.id = s.destination_sector_id
+       WHERE s.started_at < ? AND (s.ended_at IS NULL OR s.ended_at > ?)
+       ORDER BY s.started_at ASC`
+    )
+    .all(end, start);
+
+  const operators = db
+    .prepare(
+      `SELECT id, name, tempo_disponivel, minutos_disponiveis_dia FROM operators ORDER BY name`
+    )
+    .all();
+  const sectors = db.prepare("SELECT id, name FROM sectors ORDER BY name").all();
+
+  const byOperator = {};
+  for (const o of operators) {
+    byOperator[o.id] = {
+      operator: { id: o.id, name: o.name },
+      tempo_disponivel_h_dia: o.tempo_disponivel ?? 8,
+      minutos_disponiveis_dia:
+        o.minutos_disponiveis_dia != null ? Number(o.minutos_disponiveis_dia) : null,
+      productive: 0,
+      stoppedNoService: 0,
+      stoppedProblem: 0,
+      travel: 0,
+      total: 0,
+    };
+  }
+
+  const bySector = {};
+  for (const s of sectors) {
+    bySector[s.id] = { sector: s, productive: 0, stopped: 0, travel: 0, total: 0 };
+  }
+
+  for (const r of summary) {
+    const m = sessionMinutesInRange(r, start, end, end);
+    const c = classifySession(m);
+    const oid = r.operator_id;
+    const sid = r.sector_id;
+    if (byOperator[oid]) {
+      byOperator[oid].productive += c.productive;
+      byOperator[oid].stoppedNoService += c.stoppedNoPenalty;
+      byOperator[oid].stoppedProblem += c.stoppedProblem;
+      byOperator[oid].travel += c.travel;
+      byOperator[oid].total += c.total;
+    }
+    if (bySector[sid]) {
+      bySector[sid].productive += c.productive;
+      bySector[sid].stopped +=
+        c.stoppedNoPenalty + c.stoppedProblem + c.stoppedOther;
+      bySector[sid].travel += c.travel;
+      bySector[sid].total += c.total;
+    }
+  }
+
+  const ranking = Object.values(byOperator)
+    .map((x) => {
+      const opCad = {
+        tempo_disponivel: x.tempo_disponivel_h_dia,
+        minutos_disponiveis_dia: x.minutos_disponiveis_dia,
+      };
+      const carga = cargaOperadorNoPeriodo(opCad, start, end);
+      const eficiencia_carga_percent = eficienciaVsCargaOperador(x.productive, opCad, start, end);
+      return {
+        operator: x.operator,
+        productiveMinutes: x.productive,
+        productivity: productivityRatio(x.productive, x.total),
+        realEfficiency: realEfficiencyRatio(
+          x.productive,
+          x.total,
+          x.stoppedNoService
+        ),
+        totalMinutes: x.total,
+        tempo_disponivel_h_dia: x.tempo_disponivel_h_dia,
+        minutos_disponiveis_dia_cadastro: x.minutos_disponiveis_dia,
+        minutos_disponiveis_por_dia: carga.minutos_disponiveis_por_dia,
+        minutos_disponiveis_periodo: carga.minutos_disponiveis_periodo,
+        eficiencia_carga_percent,
+      };
+    })
+    .sort((a, b) => (b.productiveMinutes || 0) - (a.productiveMinutes || 0));
+
+  const bottleneckSectors = Object.values(bySector)
+    .map((x) => ({
+      sector: x.sector,
+      stopRatio: x.total > 0 ? (x.stopped / x.total) * 100 : 0,
+      travelRatio: x.total > 0 ? (x.travel / x.total) * 100 : 0,
+      productiveRatio: x.total > 0 ? (x.productive / x.total) * 100 : 0,
+      totalMinutes: x.total,
+    }))
+    .sort((a, b) => b.stopRatio - a.stopRatio);
+
+  const status = db.prepare("SELECT id, name FROM operators ORDER BY name").all();
+  const stoppedAlerts = [];
+  for (const o of status) {
+    const open = getOpenSession(o.id);
+    if (open && open.situation === "parado") {
+      const mins = minutesBetween(open.started_at, end);
+      stoppedAlerts.push({
+        operator: { id: o.id, name: o.name },
+        since: open.started_at,
+        minutesSoFar: Math.round(mins * 10) / 10,
+        reason: open.stop_reason,
+        sector: open.sector_name,
+      });
+    }
+  }
+
+  res.json({
+    from: start,
+    to: end,
+    ranking,
+    bottleneckSectors,
+    stoppedAlerts,
+  });
+});
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const clientDist = join(__dirname, "..", "..", "client", "dist");
+if (existsSync(clientDist)) {
+  app.use(express.static(clientDist));
+  app.get("*", (req, res, next) => {
+    if (req.path.startsWith("/api")) return next();
+    res.sendFile(join(clientDist, "index.html"));
+  });
+}
+
+const PORT = Number(process.env.PORT) || 3847;
+const HOST = process.env.HOST || "0.0.0.0";
+const server = app.listen(PORT, HOST, () => {
+  console.log(`API em http://127.0.0.1:${PORT} (também escuta na rede local)`);
+  if (existsSync(clientDist)) {
+    console.log(`Interface em http://localhost:${PORT} (build do client em client/dist)`);
+  }
+});
+server.on("error", (err) => {
+  if (err.code === "EADDRINUSE") {
+    console.error(
+      `\n[ERRO] Porta ${PORT} já está em uso. Provavelmente há outro "npm run dev" aberto.\n` +
+        `       Feche o outro terminal ou mate o processo Node, ou use outra porta:\n` +
+        `       PowerShell:  $env:PORT=3848; npm run dev --prefix server\n`
+    );
+    process.exit(1);
+  }
+  throw err;
+});
