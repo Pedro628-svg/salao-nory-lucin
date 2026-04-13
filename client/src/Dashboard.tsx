@@ -26,13 +26,16 @@ import {
   fetchDashboard,
   fetchProductionLogs,
   fetchReportSummary,
+  fetchAdminSectors,
   getAdminToken,
   loginAdmin,
   setAdminToken,
   updateAdminCatalogItem,
   updateAdminOperator,
+  updateAdminSector,
   type AdminCatalogKind,
   type AdminOperator,
+  type AdminSector,
   type AdminStatusRow,
   type CatalogItem,
   type DashboardData,
@@ -63,6 +66,11 @@ function fmtMin(m: number) {
 function fmtPct(v: number | null) {
   if (v == null || Number.isNaN(v)) return "—";
   return `${(v * 100).toFixed(1)}%`;
+}
+
+function fmtMetros(v: number | null) {
+  if (v == null || Number.isNaN(v)) return "—";
+  return `${Math.round(v * 100) / 100} m`;
 }
 
 const COLORS = ["#22c55e", "#eab308", "#ef4444", "#a78bfa", "#38bdf8"];
@@ -175,6 +183,37 @@ function downloadFichaExcel(rows: ProductionLog[], fromDay: string, toDay: strin
   XLSX.writeFile(wb, fn);
 }
 
+function downloadProdMetrosExcel(summary: ReportSummary, fromDay: string, toDay: string) {
+  const meta: (string | number)[][] = [
+    ["Produtividade em metros (ficha digital)"],
+    ["Fórmula da meta", "minutos disponíveis no período × m/min do setor × máquinas equivalentes"],
+    ["Data início (filtro)", fromDay],
+    ["Data fim (filtro)", toDay],
+    [],
+  ];
+  const head = [
+    "Operador",
+    "Min. disponíveis (período)",
+    "Meta metros",
+    "Real metros (ficha)",
+    "% produtividade",
+    "Setor da fórmula",
+  ];
+  const body = summary.operators.map((o) => [
+    o.operator.name,
+    Math.round((o.minutos_disponiveis_periodo ?? 0) * 10) / 10,
+    o.metros_meta_periodo ?? "",
+    o.metros_reais_periodo ?? "",
+    o.produtividade_metros_percent ?? "",
+    o.produtividade_metros_setor_nome ?? "",
+  ]);
+  const ws = XLSX.utils.aoa_to_sheet([...meta, head, ...body]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Prod metros");
+  const fn = `produtividade_metros_${fromDay}_${toDay}.xlsx`.replace(/[/\\?*[\]:]/g, "-");
+  XLSX.writeFile(wb, fn);
+}
+
 export function Dashboard() {
   const [authed, setAuthed] = useState(() => !!getAdminToken());
   const [adminPass, setAdminPass] = useState("");
@@ -191,9 +230,17 @@ export function Dashboard() {
   const [live, setLive] = useState<AdminStatusRow[]>([]);
   const [maintOps, setMaintOps] = useState<AdminOperator[]>([]);
   const [drafts, setDrafts] = useState<
-    Record<number, { name: string; tempo: string; pin: string }>
+    Record<number, { name: string; tempo: string; pin: string; minutos: string; prodSetorId: string }>
   >({});
-  const [newOp, setNewOp] = useState({ name: "", tempo: "8", pin: "" });
+  const [newOp, setNewOp] = useState({
+    name: "",
+    tempo: "8",
+    pin: "",
+    minutos: "",
+    prodSetorId: "",
+  });
+  const [maintSectors, setMaintSectors] = useState<AdminSector[]>([]);
+  const [sectorDrafts, setSectorDrafts] = useState<Record<number, { m: string; maq: string }>>({});
   const [maintErr, setMaintErr] = useState<string | null>(null);
   const [maintBusy, setMaintBusy] = useState(false);
   const [maintCatalogs, setMaintCatalogs] = useState<{
@@ -221,13 +268,41 @@ export function Dashboard() {
   const [prodLogs, setProdLogs] = useState<ProductionLog[] | null>(null);
 
   const refreshMaint = useCallback(async () => {
-    const [ops, catalogs] = await Promise.all([fetchAdminOperators(), fetchAdminCatalogs()]);
+    const [ops, catalogs, sectors] = await Promise.all([
+      fetchAdminOperators(),
+      fetchAdminCatalogs(),
+      fetchAdminSectors(),
+    ]);
     setMaintOps(ops);
     setMaintCatalogs(catalogs);
+    setMaintSectors(sectors);
+    setSectorDrafts(() => {
+      const sd: Record<number, { m: string; maq: string }> = {};
+      for (const s of sectors) {
+        sd[s.id] = {
+          m: s.prod_metros_por_minuto != null ? String(s.prod_metros_por_minuto) : "",
+          maq: s.prod_maquinas_equiv != null ? String(s.prod_maquinas_equiv) : "",
+        };
+      }
+      return sd;
+    });
     setDrafts(() => {
-      const d: Record<number, { name: string; tempo: string; pin: string }> = {};
+      const d: Record<
+        number,
+        { name: string; tempo: string; pin: string; minutos: string; prodSetorId: string }
+      > = {};
       for (const o of ops) {
-        d[o.id] = { name: o.name, tempo: String(o.tempo_disponivel), pin: "" };
+        d[o.id] = {
+          name: o.name,
+          tempo: String(o.tempo_disponivel),
+          pin: "",
+          minutos:
+            o.minutos_disponiveis_dia != null && o.minutos_disponiveis_dia !== undefined
+              ? String(o.minutos_disponiveis_dia)
+              : "",
+          prodSetorId:
+            o.produtividade_setor_id != null ? String(o.produtividade_setor_id) : "",
+        };
       }
       return d;
     });
@@ -328,9 +403,17 @@ export function Dashboard() {
     setMaintBusy(true);
     setMaintErr(null);
     try {
-      const body: { name: string; tempo_disponivel: number; pin?: string } = {
+      const body: {
+        name: string;
+        tempo_disponivel: number;
+        pin?: string;
+        minutos_disponiveis_dia: number | null;
+        produtividade_setor_id: number | null;
+      } = {
         name: dr.name.trim(),
         tempo_disponivel: Number(dr.tempo),
+        minutos_disponiveis_dia: null,
+        produtividade_setor_id: dr.prodSetorId === "" ? null : Number(dr.prodSetorId),
       };
       if (!body.name) throw new Error("Nome não pode ficar vazio.");
       if (
@@ -339,6 +422,19 @@ export function Dashboard() {
         body.tempo_disponivel > 24
       ) {
         throw new Error("Horas disponíveis por dia: use um valor entre 0 e 24.");
+      }
+      if (dr.minutos.trim() !== "") {
+        const mm = Number(dr.minutos);
+        if (Number.isNaN(mm) || mm <= 0 || mm > 1440) {
+          throw new Error("Minutos/dia líquidos: use 1–1440 ou deixe vazio (usa horas × 60).");
+        }
+        body.minutos_disponiveis_dia = mm;
+      }
+      if (
+        body.produtividade_setor_id != null &&
+        (Number.isNaN(body.produtividade_setor_id) || body.produtividade_setor_id <= 0)
+      ) {
+        throw new Error("Setor para meta de metros inválido.");
       }
       if (dr.pin.length >= 4) body.pin = dr.pin;
       await updateAdminOperator(id, body);
@@ -362,8 +458,26 @@ export function Dashboard() {
         throw new Error("Horas/dia entre 0 e 24.");
       }
       if (newOp.pin.length < 4) throw new Error("PIN com mínimo 4 caracteres.");
-      await createAdminOperator({ name, tempo_disponivel: tempo, pin: newOp.pin });
-      setNewOp({ name: "", tempo: "8", pin: "" });
+      const createBody: Parameters<typeof createAdminOperator>[0] = {
+        name,
+        tempo_disponivel: tempo,
+        pin: newOp.pin,
+      };
+      if (newOp.minutos.trim() !== "") {
+        const mm = Number(newOp.minutos);
+        if (Number.isNaN(mm) || mm <= 0 || mm > 1440) {
+          throw new Error("Minutos/dia: 1–1440 ou vazio.");
+        }
+        createBody.minutos_disponiveis_dia = mm;
+      }
+      if (newOp.prodSetorId !== "") {
+        createBody.produtividade_setor_id = Number(newOp.prodSetorId);
+        if (Number.isNaN(createBody.produtividade_setor_id)) {
+          throw new Error("Setor para meta inválido.");
+        }
+      }
+      await createAdminOperator(createBody);
+      setNewOp({ name: "", tempo: "8", pin: "", minutos: "", prodSetorId: "" });
       await refreshMaint();
     } catch (e) {
       setMaintErr(e instanceof Error ? e.message : "Erro");
@@ -421,6 +535,42 @@ export function Dashboard() {
     setMaintErr(null);
     try {
       await updateAdminCatalogItem(kind, id, name);
+      await refreshMaint();
+    } catch (e) {
+      setMaintErr(e instanceof Error ? e.message : "Erro");
+    } finally {
+      setMaintBusy(false);
+    }
+  }
+
+  async function handleSaveSector(sectorId: number) {
+    const dr = sectorDrafts[sectorId];
+    if (!dr) return;
+    setMaintBusy(true);
+    setMaintErr(null);
+    try {
+      const mRaw = dr.m.trim();
+      const maqRaw = dr.maq.trim();
+      let prod_metros_por_minuto: number | null = null;
+      let prod_maquinas_equiv: number | null = null;
+      if (mRaw !== "") {
+        const v = Number(mRaw);
+        if (Number.isNaN(v) || v < 0 || v > 500) {
+          throw new Error("Metros por minuto: use 0–500 ou vazio (sem meta neste setor).");
+        }
+        prod_metros_por_minuto = v > 0 ? v : null;
+      }
+      if (maqRaw !== "") {
+        const v = Number(maqRaw);
+        if (Number.isNaN(v) || v < 0 || v > 50) {
+          throw new Error("Máquinas equivalentes: use 0–50 ou vazio.");
+        }
+        prod_maquinas_equiv = v > 0 ? v : null;
+      }
+      await updateAdminSector(sectorId, {
+        prod_metros_por_minuto,
+        prod_maquinas_equiv,
+      });
       await refreshMaint();
     } catch (e) {
       setMaintErr(e instanceof Error ? e.message : "Erro");
@@ -597,6 +747,15 @@ export function Dashboard() {
           >
             Exportar ficha (Excel)
           </button>
+          <button
+            type="button"
+            className="btn-ghost"
+            style={{ alignSelf: "flex-end", minHeight: 52 }}
+            disabled={!summary}
+            onClick={() => summary && downloadProdMetrosExcel(summary, from, to)}
+          >
+            Exportar produtividade (metros)
+          </button>
         </div>
         {err && <div className="msg err">{err}</div>}
         {prodLogs && (
@@ -756,6 +915,10 @@ export function Dashboard() {
                   <th>Efic. real (tempo)</th>
                   <th>Min. disponíveis (período)</th>
                   <th>Efic. vs carga (%)</th>
+                  <th>Meta metros</th>
+                  <th>Real metros</th>
+                  <th>% prod. metros</th>
+                  <th>Setor (fórmula)</th>
                 </tr>
               </thead>
               <tbody>
@@ -779,6 +942,25 @@ export function Dashboard() {
                     >
                       {o.eficiencia_carga_percent}%
                     </td>
+                    <td className="pct">{fmtMetros(o.metros_meta_periodo)}</td>
+                    <td className="pct">{fmtMetros(o.metros_reais_periodo)}</td>
+                    <td
+                      className="pct"
+                      style={{
+                        color:
+                          o.produtividade_metros_percent != null
+                            ? corEficienciaCad(o.produtividade_metros_percent)
+                            : undefined,
+                        fontWeight: 600,
+                      }}
+                    >
+                      {o.produtividade_metros_percent != null
+                        ? `${o.produtividade_metros_percent}%`
+                        : "—"}
+                    </td>
+                    <td className="muted" style={{ fontSize: "0.85rem" }}>
+                      {o.produtividade_metros_setor_nome ?? "—"}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -795,6 +977,12 @@ export function Dashboard() {
             <span style={{ color: "#f87171" }}>■</span> efic. vs carga &lt; 70% ·{" "}
             <span style={{ color: "#fb923c" }}>■</span> 70–90% ·{" "}
             <span style={{ color: "#4ade80" }}>■</span> &gt; 90%
+            <br />
+            <strong>Produtividade em metros:</strong> meta = minutos disponíveis no período × metros/min
+            do setor × máquinas equivalentes (definidos em Manutenção). Real = soma dos metros da ficha
+            digital, proporcional ao tempo do lote dentro do período. % = real ÷ meta. Se não houver
+            parâmetros no setor, escolha o setor no operador ou registe tempo &quot;trabalhando&quot;
+            num setor já configurado.
           </p>
         </div>
       )}
@@ -960,8 +1148,11 @@ export function Dashboard() {
         <div className="card">
           <h2>Manutenção de operadores</h2>
           <p className="muted" style={{ marginTop: 0 }}>
-            Cada operador tem horas disponíveis por dia (base para a eficiência vs carga). O PIN é
-            obrigatório para novo utilizador; pode redefinir o PIN ao guardar (opcional).
+            Horas/dia entram na carga; se preencher <strong>min/dia</strong>, esse valor líquido (já
+            descontando almoço/intervalos, como na planilha) substitui horas×60. O setor &quot;meta
+            metros&quot; fixa qual fórmula (m/min × máquinas) usar; se vazio, o sistema usa o setor
+            onde o operador teve mais tempo em &quot;trabalhando&quot; no período. PIN obrigatório
+            para novo utilizador.
           </p>
           {maintErr && <div className="msg err">{maintErr}</div>}
 
@@ -994,6 +1185,35 @@ export function Dashboard() {
               />
             </label>
             <label className="muted" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              Min/dia (opcional)
+              <input
+                type="number"
+                min={1}
+                max={1440}
+                className="select-big"
+                style={{ width: 110 }}
+                value={newOp.minutos}
+                onChange={(e) => setNewOp((p) => ({ ...p, minutos: e.target.value }))}
+                placeholder="ex.: 390"
+              />
+            </label>
+            <label className="muted" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              Meta metros — setor
+              <select
+                className="select-big"
+                style={{ minWidth: 160 }}
+                value={newOp.prodSetorId}
+                onChange={(e) => setNewOp((p) => ({ ...p, prodSetorId: e.target.value }))}
+              >
+                <option value="">Automático</option>
+                {maintSectors.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="muted" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               PIN inicial
               <input
                 type="password"
@@ -1021,7 +1241,9 @@ export function Dashboard() {
                 <tr>
                   <th>Nome</th>
                   <th>h/dia</th>
-                  <th>Novo PIN (opcional)</th>
+                  <th>Min/dia</th>
+                  <th>Meta metros</th>
+                  <th>PIN</th>
                   <th></th>
                 </tr>
               </thead>
@@ -1063,10 +1285,47 @@ export function Dashboard() {
                       </td>
                       <td>
                         <input
+                          type="number"
+                          min={1}
+                          max={1440}
+                          className="select-big"
+                          style={{ width: 88 }}
+                          placeholder="—"
+                          value={d.minutos}
+                          onChange={(e) =>
+                            setDrafts((p) => ({
+                              ...p,
+                              [op.id]: { ...p[op.id], minutos: e.target.value },
+                            }))
+                          }
+                        />
+                      </td>
+                      <td>
+                        <select
+                          className="select-big"
+                          style={{ minWidth: 130 }}
+                          value={d.prodSetorId}
+                          onChange={(e) =>
+                            setDrafts((p) => ({
+                              ...p,
+                              [op.id]: { ...p[op.id], prodSetorId: e.target.value },
+                            }))
+                          }
+                        >
+                          <option value="">Auto</option>
+                          {maintSectors.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td>
+                        <input
                           type="password"
                           autoComplete="new-password"
                           className="select-big"
-                          style={{ minWidth: 120 }}
+                          style={{ minWidth: 100 }}
                           placeholder="••••"
                           value={d.pin}
                           onChange={(e) =>
@@ -1099,6 +1358,77 @@ export function Dashboard() {
                             sem PIN
                           </span>
                         )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <hr style={{ borderColor: "#334155", margin: "24px 0" }} />
+          <h2 style={{ marginTop: 0 }}>Produtividade em metros por setor</h2>
+          <p className="muted" style={{ marginTop: 0 }}>
+            Para cada setor, defina <strong>metros por minuto</strong> e <strong>máquinas
+            equivalentes</strong> (ex.: impressão 1,2 m/min e 2 máquinas). Deixe vazio se o setor não
+            usar esta meta. O setor &quot;Impressão&quot; vem com 1,2 e 2 por defeito.
+          </p>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Setor</th>
+                  <th>m/min</th>
+                  <th>Máq. equiv.</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {maintSectors.map((s) => {
+                  const sd = sectorDrafts[s.id];
+                  if (!sd) return null;
+                  return (
+                    <tr key={s.id}>
+                      <td>{s.name}</td>
+                      <td>
+                        <input
+                          className="select-big"
+                          style={{ width: 90 }}
+                          inputMode="decimal"
+                          value={sd.m}
+                          onChange={(e) =>
+                            setSectorDrafts((p) => ({
+                              ...p,
+                              [s.id]: { ...p[s.id], m: e.target.value },
+                            }))
+                          }
+                          placeholder="—"
+                        />
+                      </td>
+                      <td>
+                        <input
+                          className="select-big"
+                          style={{ width: 90 }}
+                          inputMode="decimal"
+                          value={sd.maq}
+                          onChange={(e) =>
+                            setSectorDrafts((p) => ({
+                              ...p,
+                              [s.id]: { ...p[s.id], maq: e.target.value },
+                            }))
+                          }
+                          placeholder="—"
+                        />
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn-action btn-work"
+                          disabled={maintBusy}
+                          onClick={() => void handleSaveSector(s.id)}
+                        >
+                          Guardar
+                        </button>
                       </td>
                     </tr>
                   );

@@ -19,6 +19,12 @@ import {
   cargaOperadorNoPeriodo,
   eficienciaVsCargaOperador,
 } from "./operatorMetrics.js";
+import {
+  metaMetrosPeriodo,
+  metrosReaisProrataNoPeriodo,
+  trabalhandoMinutosPorOperadorSetor,
+  resolverSetorMetaMetros,
+} from "./produtividadeMetros.js";
 
 const db = await initDb();
 
@@ -198,7 +204,11 @@ app.get("/api/operators", (_req, res) => {
 app.get("/api/admin/operators", requireAdmin, (_req, res) => {
   const rows = db
     .prepare(
-      `SELECT id, name, tempo_disponivel, minutos_disponiveis_dia FROM operators ORDER BY name`
+      `SELECT o.id, o.name, o.tempo_disponivel, o.minutos_disponiveis_dia, o.produtividade_setor_id,
+              ps.name AS produtividade_setor_name
+       FROM operators o
+       LEFT JOIN sectors ps ON ps.id = o.produtividade_setor_id
+       ORDER BY o.name`
     )
     .all();
   const out = rows.map((r) => {
@@ -211,6 +221,9 @@ app.get("/api/admin/operators", requireAdmin, (_req, res) => {
       tempo_disponivel: r.tempo_disponivel ?? 8,
       minutos_disponiveis_dia:
         r.minutos_disponiveis_dia != null ? Number(r.minutos_disponiveis_dia) : null,
+      produtividade_setor_id:
+        r.produtividade_setor_id != null ? Number(r.produtividade_setor_id) : null,
+      produtividade_setor_name: r.produtividade_setor_name ?? null,
       hasPin: !!pin,
     };
   });
@@ -236,14 +249,22 @@ app.post("/api/operators", requireAdmin, (req, res) => {
     }
     minutosDia = m;
   }
+  let produtividade_setor_id = null;
+  if (req.body?.produtividade_setor_id != null && req.body?.produtividade_setor_id !== "") {
+    const sid = Number(req.body.produtividade_setor_id);
+    if (!sid || !db.prepare("SELECT id FROM sectors WHERE id = ?").get(sid)) {
+      return res.status(400).json({ error: "Setor de produtividade (metros) inválido." });
+    }
+    produtividade_setor_id = sid;
+  }
   let ins;
   try {
     ins = db
       .prepare(
-        `INSERT INTO operators (name, tempo_disponivel, tempo_produzido, pecas_produzidas, minutos_disponiveis_dia)
-         VALUES (?, ?, 0, 0, ?)`
+        `INSERT INTO operators (name, tempo_disponivel, tempo_produzido, pecas_produzidas, minutos_disponiveis_dia, produtividade_setor_id)
+         VALUES (?, ?, 0, 0, ?, ?)`
       )
-      .run(name, tempo, minutosDia);
+      .run(name, tempo, minutosDia, produtividade_setor_id);
   } catch (e) {
     if (String(e.message || e).includes("UNIQUE")) {
       return res.status(409).json({ error: "Já existe operador com este nome." });
@@ -253,11 +274,16 @@ app.post("/api/operators", requireAdmin, (req, res) => {
   const id = ins.lastInsertRowid;
   const hash = bcrypt.hashSync(pin, 10);
   db.prepare(`INSERT INTO operator_pin (operator_id, pin_hash) VALUES (?, ?)`).run(id, hash);
+  const psName = produtividade_setor_id
+    ? db.prepare("SELECT name FROM sectors WHERE id = ?").get(produtividade_setor_id)?.name ?? null
+    : null;
   res.status(201).json({
     id,
     name,
     tempo_disponivel: tempo,
     minutos_disponiveis_dia: minutosDia,
+    produtividade_setor_id,
+    produtividade_setor_name: psName,
     hasPin: true,
   });
 });
@@ -267,7 +293,9 @@ app.patch("/api/operators/:id", requireAdmin, (req, res) => {
   const id = Number(req.params.id);
   if (!id) return res.status(400).json({ error: "ID inválido." });
   const row = db
-    .prepare(`SELECT id, name, tempo_disponivel, minutos_disponiveis_dia FROM operators WHERE id = ?`)
+    .prepare(
+      `SELECT id, name, tempo_disponivel, minutos_disponiveis_dia, produtividade_setor_id FROM operators WHERE id = ?`
+    )
     .get(id);
   if (!row) return res.status(404).json({ error: "Operador não encontrado." });
 
@@ -300,10 +328,24 @@ app.patch("/api/operators/:id", requireAdmin, (req, res) => {
     }
   }
 
+  let produtividade_setor_id = row.produtividade_setor_id;
+  if (Object.prototype.hasOwnProperty.call(b, "produtividade_setor_id")) {
+    const raw = b.produtividade_setor_id;
+    if (raw === null || raw === "") {
+      produtividade_setor_id = null;
+    } else {
+      const sid = Number(raw);
+      if (!sid || !db.prepare("SELECT id FROM sectors WHERE id = ?").get(sid)) {
+        return res.status(400).json({ error: "Setor de produtividade (metros) inválido." });
+      }
+      produtividade_setor_id = sid;
+    }
+  }
+
   try {
     db.prepare(
-      `UPDATE operators SET name = ?, tempo_disponivel = ?, minutos_disponiveis_dia = ? WHERE id = ?`
-    ).run(name, tempo_disponivel, minutos_disponiveis_dia, id);
+      `UPDATE operators SET name = ?, tempo_disponivel = ?, minutos_disponiveis_dia = ?, produtividade_setor_id = ? WHERE id = ?`
+    ).run(name, tempo_disponivel, minutos_disponiveis_dia, produtividade_setor_id, id);
   } catch (e) {
     if (String(e.message || e).includes("UNIQUE")) {
       return res.status(409).json({ error: "Já existe outro operador com este nome." });
@@ -322,14 +364,24 @@ app.patch("/api/operators/:id", requireAdmin, (req, res) => {
   }
 
   const updated = db
-    .prepare(`SELECT id, name, tempo_disponivel, minutos_disponiveis_dia FROM operators WHERE id = ?`)
+    .prepare(
+      `SELECT o.id, o.name, o.tempo_disponivel, o.minutos_disponiveis_dia, o.produtividade_setor_id,
+              ps.name AS produtividade_setor_name
+       FROM operators o
+       LEFT JOIN sectors ps ON ps.id = o.produtividade_setor_id
+       WHERE o.id = ?`
+    )
     .get(id);
   const pinRow = db.prepare("SELECT operator_id FROM operator_pin WHERE operator_id = ?").get(id);
   res.json({
-    ...updated,
+    id: updated.id,
+    name: updated.name,
     tempo_disponivel: updated.tempo_disponivel ?? 8,
     minutos_disponiveis_dia:
       updated.minutos_disponiveis_dia != null ? Number(updated.minutos_disponiveis_dia) : null,
+    produtividade_setor_id:
+      updated.produtividade_setor_id != null ? Number(updated.produtividade_setor_id) : null,
+    produtividade_setor_name: updated.produtividade_setor_name ?? null,
     hasPin: !!pinRow,
   });
 });
@@ -358,6 +410,84 @@ app.delete("/api/operators/:id", requireAdmin, (req, res) => {
 
 app.get("/api/sectors", (_req, res) => {
   res.json(db.prepare("SELECT id, name FROM sectors ORDER BY name").all());
+});
+
+app.get("/api/admin/sectors", requireAdmin, (_req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT id, name, prod_metros_por_minuto, prod_maquinas_equiv FROM sectors ORDER BY name`
+    )
+    .all();
+  res.json(
+    rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      prod_metros_por_minuto:
+        r.prod_metros_por_minuto != null ? Number(r.prod_metros_por_minuto) : null,
+      prod_maquinas_equiv: r.prod_maquinas_equiv != null ? Number(r.prod_maquinas_equiv) : null,
+    }))
+  );
+});
+
+app.patch("/api/admin/sectors/:id", requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  if (!id) return res.status(400).json({ error: "ID inválido." });
+  const row = db.prepare("SELECT id FROM sectors WHERE id = ?").get(id);
+  if (!row) return res.status(404).json({ error: "Setor não encontrado." });
+  const b = req.body || {};
+  let prod_metros_por_minuto = null;
+  let prod_maquinas_equiv = null;
+  if (Object.prototype.hasOwnProperty.call(b, "prod_metros_por_minuto")) {
+    const raw = b.prod_metros_por_minuto;
+    if (raw === null || raw === "") {
+      prod_metros_por_minuto = null;
+    } else {
+      const v = Number(raw);
+      if (Number.isNaN(v) || v < 0 || v > 500) {
+        return res.status(400).json({
+          error: "prod_metros_por_minuto: use 0–500 ou vazio para não calcular meta neste setor.",
+        });
+      }
+      prod_metros_por_minuto = v > 0 ? v : null;
+    }
+  } else {
+    const cur = db.prepare("SELECT prod_metros_por_minuto FROM sectors WHERE id = ?").get(id);
+    prod_metros_por_minuto =
+      cur?.prod_metros_por_minuto != null ? Number(cur.prod_metros_por_minuto) : null;
+  }
+  if (Object.prototype.hasOwnProperty.call(b, "prod_maquinas_equiv")) {
+    const raw = b.prod_maquinas_equiv;
+    if (raw === null || raw === "") {
+      prod_maquinas_equiv = null;
+    } else {
+      const v = Number(raw);
+      if (Number.isNaN(v) || v < 0 || v > 50) {
+        return res.status(400).json({
+          error: "prod_maquinas_equiv: use 0–50 ou vazio.",
+        });
+      }
+      prod_maquinas_equiv = v > 0 ? v : null;
+    }
+  } else {
+    const cur = db.prepare("SELECT prod_maquinas_equiv FROM sectors WHERE id = ?").get(id);
+    prod_maquinas_equiv = cur?.prod_maquinas_equiv != null ? Number(cur.prod_maquinas_equiv) : null;
+  }
+  db.prepare(
+    `UPDATE sectors SET prod_metros_por_minuto = ?, prod_maquinas_equiv = ? WHERE id = ?`
+  ).run(prod_metros_por_minuto, prod_maquinas_equiv, id);
+  const updated = db
+    .prepare(
+      `SELECT id, name, prod_metros_por_minuto, prod_maquinas_equiv FROM sectors WHERE id = ?`
+    )
+    .get(id);
+  res.json({
+    id: updated.id,
+    name: updated.name,
+    prod_metros_por_minuto:
+      updated.prod_metros_por_minuto != null ? Number(updated.prod_metros_por_minuto) : null,
+    prod_maquinas_equiv:
+      updated.prod_maquinas_equiv != null ? Number(updated.prod_maquinas_equiv) : null,
+  });
 });
 
 app.get("/api/catalogs", requireOperator, (_req, res) => {
@@ -687,15 +817,50 @@ app.get("/api/reports/summary", requireAdmin, (req, res) => {
   const asOf = to;
   const operators = db
     .prepare(
-      `SELECT id, name, tempo_disponivel, minutos_disponiveis_dia FROM operators ORDER BY name`
+      `SELECT id, name, tempo_disponivel, minutos_disponiveis_dia, produtividade_setor_id FROM operators ORDER BY name`
     )
     .all();
   const sectors = db.prepare("SELECT id, name FROM sectors ORDER BY name").all();
+  const sectorsFull = db
+    .prepare(
+      `SELECT id, name, prod_metros_por_minuto, prod_maquinas_equiv FROM sectors ORDER BY name`
+    )
+    .all();
+  const sectorsById = Object.fromEntries(
+    sectorsFull.map((s) => [
+      s.id,
+      {
+        id: s.id,
+        name: s.name,
+        prod_metros_por_minuto:
+          s.prod_metros_por_minuto != null ? Number(s.prod_metros_por_minuto) : null,
+        prod_maquinas_equiv: s.prod_maquinas_equiv != null ? Number(s.prod_maquinas_equiv) : null,
+      },
+    ])
+  );
+
+  const prodLogs = db
+    .prepare(
+      `SELECT id, operator_id, metros, started_at, ended_at, duration_minutes
+       FROM production_logs
+       WHERE started_at < ? AND (ended_at IS NULL OR ended_at > ?)`
+    )
+    .all(to, from);
+
+  const metrosReaisPorOp = {};
+  for (const log of prodLogs) {
+    const add = metrosReaisProrataNoPeriodo(log, from, to, asOf);
+    metrosReaisPorOp[log.operator_id] = (metrosReaisPorOp[log.operator_id] || 0) + add;
+  }
+
+  const trabalhandoByOpSec = trabalhandoMinutosPorOperadorSetor(rows, from, to, asOf);
 
   const byOperator = {};
   for (const o of operators) {
     byOperator[o.id] = {
       operator: { id: o.id, name: o.name },
+      produtividade_setor_id:
+        o.produtividade_setor_id != null ? Number(o.produtividade_setor_id) : null,
       tempo_disponivel_h_dia: o.tempo_disponivel ?? 8,
       minutos_disponiveis_dia:
         o.minutos_disponiveis_dia != null ? Number(o.minutos_disponiveis_dia) : null,
@@ -751,6 +916,28 @@ app.get("/api/reports/summary", requireAdmin, (req, res) => {
     };
     const carga = cargaOperadorNoPeriodo(opCad, from, to);
     const eficiencia_carga_percent = eficienciaVsCargaOperador(x.productive, opCad, from, to);
+    const opRow = {
+      id: x.operator.id,
+      produtividade_setor_id: x.produtividade_setor_id,
+    };
+    const { sector: secMeta } = resolverSetorMetaMetros(
+      opRow,
+      trabalhandoByOpSec,
+      sectorsById
+    );
+    const metrosMeta =
+      secMeta != null
+        ? metaMetrosPeriodo(
+            carga.minutos_disponiveis_periodo,
+            secMeta.prod_metros_por_minuto,
+            secMeta.prod_maquinas_equiv
+          )
+        : null;
+    const metrosReal = Math.round((metrosReaisPorOp[x.operator.id] || 0) * 100) / 100;
+    const produtividade_metros_percent =
+      metrosMeta != null && metrosMeta > 0
+        ? Number(((metrosReal / metrosMeta) * 100).toFixed(2))
+        : null;
     return {
       operator: x.operator,
       productive: x.productive,
@@ -770,6 +957,11 @@ app.get("/api/reports/summary", requireAdmin, (req, res) => {
         x.total,
         x.stoppedNoService
       ),
+      metros_meta_periodo: metrosMeta != null ? Math.round(metrosMeta * 100) / 100 : null,
+      metros_reais_periodo: metrosReal,
+      produtividade_metros_percent,
+      produtividade_metros_setor_id: secMeta?.id ?? null,
+      produtividade_metros_setor_nome: secMeta?.name ?? null,
     };
   });
 

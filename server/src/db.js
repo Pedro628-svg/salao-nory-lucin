@@ -225,6 +225,27 @@ export async function initDb() {
   if (!opColNames.has("minutos_disponiveis_dia")) {
     db.prepare("ALTER TABLE operators ADD COLUMN minutos_disponiveis_dia REAL").run();
   }
+  if (!opColNames.has("produtividade_setor_id")) {
+    db.prepare(
+      "ALTER TABLE operators ADD COLUMN produtividade_setor_id INTEGER REFERENCES sectors(id)"
+    ).run();
+  }
+
+  const secCols = db.prepare("PRAGMA table_info(sectors)").all();
+  const secColNames = new Set(secCols.map((c) => c.name));
+  if (!secColNames.has("prod_metros_por_minuto")) {
+    db.prepare("ALTER TABLE sectors ADD COLUMN prod_metros_por_minuto REAL").run();
+  }
+  if (!secColNames.has("prod_maquinas_equiv")) {
+    db.prepare("ALTER TABLE sectors ADD COLUMN prod_maquinas_equiv REAL").run();
+  }
+
+  db.prepare(
+    `UPDATE sectors SET prod_metros_por_minuto = 1.2, prod_maquinas_equiv = 2
+     WHERE name = 'Impressão'
+       AND prod_metros_por_minuto IS NULL
+       AND prod_maquinas_equiv IS NULL`
+  ).run();
 
   const adminCount = db.prepare("SELECT COUNT(*) AS c FROM admin_auth").get();
   if (!adminCount || adminCount.c === 0) {

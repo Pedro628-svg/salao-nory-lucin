@@ -43,6 +43,14 @@ export type Operator = {
 export type AdminOperator = Operator & {
   tempo_disponivel: number;
   hasPin: boolean;
+  minutos_disponiveis_dia?: number | null;
+  produtividade_setor_id?: number | null;
+  produtividade_setor_name?: string | null;
+};
+
+export type AdminSector = Sector & {
+  prod_metros_por_minuto: number | null;
+  prod_maquinas_equiv: number | null;
 };
 export type Sector = { id: number; name: string };
 export type CatalogItem = { id: number; name: string };
@@ -138,6 +146,8 @@ export async function createAdminOperator(body: {
   name: string;
   tempo_disponivel?: number;
   pin: string;
+  minutos_disponiveis_dia?: number | null;
+  produtividade_setor_id?: number | null;
 }): Promise<AdminOperator> {
   const t = getAdminToken();
   const r = await fetch(`${base}/api/operators`, {
@@ -155,7 +165,13 @@ export async function createAdminOperator(body: {
 
 export async function updateAdminOperator(
   id: number,
-  body: Partial<{ name: string; tempo_disponivel: number; pin: string }>
+  body: Partial<{
+    name: string;
+    tempo_disponivel: number;
+    pin: string;
+    minutos_disponiveis_dia: number | null;
+    produtividade_setor_id: number | null;
+  }>
 ): Promise<AdminOperator> {
   const t = getAdminToken();
   const r = await fetch(`${base}/api/operators/${id}`, {
@@ -215,6 +231,34 @@ export async function fetchSectors(): Promise<Sector[]> {
   const r = await fetch(`${base}/api/sectors`);
   if (!r.ok) throw new Error("Falha ao carregar setores");
   return r.json();
+}
+
+export async function fetchAdminSectors(): Promise<AdminSector[]> {
+  const t = getAdminToken();
+  const r = await fetch(`${base}/api/admin/sectors`, {
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao carregar setores");
+  return data as unknown as AdminSector[];
+}
+
+export async function updateAdminSector(
+  id: number,
+  body: Partial<{ prod_metros_por_minuto: number | null; prod_maquinas_equiv: number | null }>
+): Promise<AdminSector> {
+  const t = getAdminToken();
+  const r = await fetch(`${base}/api/admin/sectors/${id}`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      ...(t ? { Authorization: `Bearer ${t}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao atualizar setor");
+  return data as AdminSector;
 }
 
 export async function fetchMe(): Promise<{
@@ -420,6 +464,12 @@ export type ReportSummary = {
     eficiencia_carga_percent: number;
     productivity: number | null;
     realEfficiency: number | null;
+    /** Meta em metros = min. disponíveis (período) × m/min × máquinas (setor). */
+    metros_meta_periodo: number | null;
+    metros_reais_periodo: number;
+    produtividade_metros_percent: number | null;
+    produtividade_metros_setor_id: number | null;
+    produtividade_metros_setor_nome: string | null;
   }[];
   sectors: {
     sector: Sector;
