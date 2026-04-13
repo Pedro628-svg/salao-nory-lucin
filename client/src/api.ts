@@ -45,6 +45,7 @@ export type AdminOperator = Operator & {
   hasPin: boolean;
 };
 export type Sector = { id: number; name: string };
+export type CatalogItem = { id: number; name: string };
 
 export type Situation = "trabalhando" | "parado" | "deslocado";
 export type StopReason = "falta_servico" | "problema";
@@ -66,6 +67,29 @@ export type Session = {
   minutes?: number;
   /** Sessão aberta: minutos desde o início (só /api/status). */
   minutesOpenSoFar?: number;
+};
+
+export type ProductionLog = {
+  id: number;
+  operator_id: number;
+  sector_id: number;
+  lote: string;
+  metros: number;
+  paineis: number;
+  platform_id: number | null;
+  machine_id: number | null;
+  conserto: number;
+  occurrence_reason_id: number | null;
+  occurrence_note: string | null;
+  started_at: string;
+  ended_at: string | null;
+  duration_minutes: number | null;
+  operator_name?: string;
+  sector_name?: string;
+  platform_name?: string | null;
+  machine_name?: string | null;
+  occurrence_reason_name?: string | null;
+  minutes?: number;
 };
 
 export async function loginOperator(
@@ -192,14 +216,92 @@ export async function fetchSectors(): Promise<Sector[]> {
   return r.json();
 }
 
-export async function fetchMe(): Promise<{ operator: Operator; current: Session | null }> {
+export async function fetchMe(): Promise<{
+  operator: Operator;
+  current: Session | null;
+  currentProduction?: ProductionLog | null;
+}> {
   const t = getOperatorToken();
   const r = await fetch(`${base}/api/me`, {
     headers: t ? { Authorization: `Bearer ${t}` } : {},
   });
   const data = await parseJson(r);
   if (!r.ok) throw new Error((data.error as string) || "Falha ao carregar seu status");
-  return data as { operator: Operator; current: Session | null };
+  return data as {
+    operator: Operator;
+    current: Session | null;
+    currentProduction?: ProductionLog | null;
+  };
+}
+
+export async function fetchCatalogs(): Promise<{
+  platforms: CatalogItem[];
+  machines: CatalogItem[];
+  occurrences: CatalogItem[];
+}> {
+  const t = getOperatorToken();
+  const r = await fetch(`${base}/api/catalogs`, {
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao carregar catálogos");
+  return data as { platforms: CatalogItem[]; machines: CatalogItem[]; occurrences: CatalogItem[] };
+}
+
+export async function startProductionLog(body: {
+  sectorId: number;
+  lote: string;
+  metros: number;
+  paineis: number;
+  platformId?: number;
+  machineId?: number;
+  conserto?: boolean;
+  occurrenceReasonId?: number;
+  occurrenceNote?: string;
+}): Promise<{ log: ProductionLog }> {
+  const t = getOperatorToken();
+  const r = await fetch(`${base}/api/production/start`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(t ? { Authorization: `Bearer ${t}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Erro ao iniciar lote");
+  return data as { log: ProductionLog };
+}
+
+export async function endProductionLog(): Promise<{ log: ProductionLog }> {
+  const t = getOperatorToken();
+  const r = await fetch(`${base}/api/production/end`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(t ? { Authorization: `Bearer ${t}` } : {}),
+    },
+    body: JSON.stringify({}),
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Erro ao finalizar lote");
+  return data as { log: ProductionLog };
+}
+
+export async function fetchProductionLogs(
+  from: string,
+  to: string,
+  operatorId?: number
+): Promise<ProductionLog[]> {
+  const t = getAdminToken();
+  const q = new URLSearchParams({ from, to });
+  if (operatorId) q.set("operatorId", String(operatorId));
+  const r = await fetch(`${base}/api/production/logs?${q}`, {
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+  });
+  const data = await parseJson(r);
+  if (!r.ok) throw new Error((data.error as string) || "Falha ao carregar ficha de produção");
+  return data as unknown as ProductionLog[];
 }
 
 export async function startActivity(body: {

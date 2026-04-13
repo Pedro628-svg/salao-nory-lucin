@@ -60,6 +60,24 @@ function closeSession(sessionId, endIso) {
   return dur;
 }
 
+function getOpenProductionLog(operatorId) {
+  return db
+    .prepare(
+      `SELECT p.*, o.name AS operator_name, s.name AS sector_name,
+              pl.name AS platform_name, m.name AS machine_name,
+              orr.name AS occurrence_reason_name
+       FROM production_logs p
+       JOIN operators o ON o.id = p.operator_id
+       JOIN sectors s ON s.id = p.sector_id
+       LEFT JOIN platforms pl ON pl.id = p.platform_id
+       LEFT JOIN machines m ON m.id = p.machine_id
+       LEFT JOIN occurrence_reasons orr ON orr.id = p.occurrence_reason_id
+       WHERE p.operator_id = ? AND p.ended_at IS NULL
+       ORDER BY p.id DESC LIMIT 1`
+    )
+    .get(operatorId);
+}
+
 /** Fecha sessão aberta do operador e abre nova (mudança de atividade) */
 app.post("/api/activity/start", requireOperator, (req, res) => {
   const opId = req.operatorId;
@@ -325,12 +343,166 @@ app.get("/api/sectors", (_req, res) => {
   res.json(db.prepare("SELECT id, name FROM sectors ORDER BY name").all());
 });
 
+app.get("/api/catalogs", requireOperator, (_req, res) => {
+  const platforms = db.prepare("SELECT id, name FROM platforms ORDER BY name").all();
+  const machines = db.prepare("SELECT id, name FROM machines ORDER BY name").all();
+  const occurrences = db
+    .prepare("SELECT id, name FROM occurrence_reasons ORDER BY name")
+    .all();
+  res.json({ platforms, machines, occurrences });
+});
+
+app.post("/api/production/start", requireOperator, (req, res) => {
+  const operatorId = req.operatorId;
+  const b = req.body || {};
+  const sectorId = Number(b.sectorId);
+  const lote = String(b.lote ?? "").trim();
+  const metros = Number(b.metros);
+  const paineis = Number(b.paineis);
+  const platformId = b.platformId ? Number(b.platformId) : null;
+  const machineId = b.machineId ? Number(b.machineId) : null;
+  const occurrenceReasonId = b.occurrenceReasonId ? Number(b.occurrenceReasonId) : null;
+  const conserto = b.conserto ? 1 : 0;
+  const occurrenceNote = b.occurrenceNote ? String(b.occurrenceNote).trim() : null;
+
+  if (!sectorId) return res.status(400).json({ error: "Setor é obrigatório." });
+  if (!lote) return res.status(400).json({ error: "Lote é obrigatório." });
+  if (Number.isNaN(metros) || metros <= 0) {
+    return res.status(400).json({ error: "Metros deve ser maior que zero." });
+  }
+  if (!Number.isInteger(paineis) || paineis <= 0) {
+    return res.status(400).json({ error: "Painéis deve ser inteiro maior que zero." });
+  }
+  if (!db.prepare("SELECT id FROM sectors WHERE id = ?").get(sectorId)) {
+    return res.status(404).json({ error: "Setor inválido." });
+  }
+  if (platformId && !db.prepare("SELECT id FROM platforms WHERE id = ?").get(platformId)) {
+    return res.status(404).json({ error: "Plataforma inválida." });
+  }
+  if (machineId && !db.prepare("SELECT id FROM machines WHERE id = ?").get(machineId)) {
+    return res.status(404).json({ error: "Máquina inválida." });
+  }
+  if (
+    occurrenceReasonId &&
+    !db.prepare("SELECT id FROM occurrence_reasons WHERE id = ?").get(occurrenceReasonId)
+  ) {
+    return res.status(404).json({ error: "Ocorrência inválida." });
+  }
+  const open = getOpenProductionLog(operatorId);
+  if (open) {
+    return res
+      .status(400)
+      .json({ error: "Já existe um lote em aberto. Finalize antes de iniciar outro." });
+  }
+
+  const t = nowIso();
+  const ins = db
+    .prepare(
+      `INSERT INTO production_logs
+       (operator_id, sector_id, lote, metros, paineis, platform_id, machine_id, conserto,
+        occurrence_reason_id, occurrence_note, started_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      operatorId,
+      sectorId,
+      lote,
+      metros,
+      paineis,
+      platformId,
+      machineId,
+      conserto,
+      occurrenceReasonId,
+      occurrenceNote,
+      t
+    );
+  const created = db
+    .prepare(
+      `SELECT p.*, o.name AS operator_name, s.name AS sector_name,
+              pl.name AS platform_name, m.name AS machine_name,
+              orr.name AS occurrence_reason_name
+       FROM production_logs p
+       JOIN operators o ON o.id = p.operator_id
+       JOIN sectors s ON s.id = p.sector_id
+       LEFT JOIN platforms pl ON pl.id = p.platform_id
+       LEFT JOIN machines m ON m.id = p.machine_id
+       LEFT JOIN occurrence_reasons orr ON orr.id = p.occurrence_reason_id
+       WHERE p.id = ?`
+    )
+    .get(ins.lastInsertRowid);
+  res.status(201).json({ log: created });
+});
+
+app.post("/api/production/end", requireOperator, (req, res) => {
+  const operatorId = req.operatorId;
+  const open = getOpenProductionLog(operatorId);
+  if (!open) return res.status(400).json({ error: "Não há lote aberto para este operador." });
+  const t = nowIso();
+  const dur = minutesBetween(open.started_at, t);
+  db.prepare("UPDATE production_logs SET ended_at = ?, duration_minutes = ? WHERE id = ?").run(
+    t,
+    dur,
+    open.id
+  );
+  const updated = db
+    .prepare(
+      `SELECT p.*, o.name AS operator_name, s.name AS sector_name,
+              pl.name AS platform_name, m.name AS machine_name,
+              orr.name AS occurrence_reason_name
+       FROM production_logs p
+       JOIN operators o ON o.id = p.operator_id
+       JOIN sectors s ON s.id = p.sector_id
+       LEFT JOIN platforms pl ON pl.id = p.platform_id
+       LEFT JOIN machines m ON m.id = p.machine_id
+       LEFT JOIN occurrence_reasons orr ON orr.id = p.occurrence_reason_id
+       WHERE p.id = ?`
+    )
+    .get(open.id);
+  res.json({ log: updated });
+});
+
+app.get("/api/production/logs", requireAdmin, (req, res) => {
+  const { from, to, operatorId } = req.query;
+  if (!from || !to) {
+    return res.status(400).json({ error: "Query from e to (ISO) são obrigatórios." });
+  }
+  let sql = `
+    SELECT p.*, o.name AS operator_name, s.name AS sector_name,
+           pl.name AS platform_name, m.name AS machine_name,
+           orr.name AS occurrence_reason_name
+    FROM production_logs p
+    JOIN operators o ON o.id = p.operator_id
+    JOIN sectors s ON s.id = p.sector_id
+    LEFT JOIN platforms pl ON pl.id = p.platform_id
+    LEFT JOIN machines m ON m.id = p.machine_id
+    LEFT JOIN occurrence_reasons orr ON orr.id = p.occurrence_reason_id
+    WHERE p.started_at < ? AND (p.ended_at IS NULL OR p.ended_at > ?)
+  `;
+  const params = [to, from];
+  if (operatorId) {
+    sql += " AND p.operator_id = ?";
+    params.push(Number(operatorId));
+  }
+  sql += " ORDER BY p.started_at ASC";
+  const rows = db.prepare(sql).all(...params);
+  const out = rows.map((r) => {
+    const minutes = overlapMinutes(r.started_at, r.ended_at, from, to, to);
+    return { ...r, minutes };
+  });
+  res.json(out);
+});
+
 app.get("/api/me", requireOperator, (req, res) => {
   const op = db
     .prepare("SELECT id, name FROM operators WHERE id = ?")
     .get(req.operatorId);
   const current = getOpenSession(req.operatorId);
-  res.json({ operator: op, current: current || null });
+  const currentProduction = getOpenProductionLog(req.operatorId);
+  res.json({
+    operator: op,
+    current: current || null,
+    currentProduction: currentProduction || null,
+  });
 });
 
 app.get("/api/status", requireAdmin, (_req, res) => {

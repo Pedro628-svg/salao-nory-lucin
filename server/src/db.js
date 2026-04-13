@@ -104,6 +104,45 @@ export async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_sessions_operator_started ON sessions(operator_id, started_at);
     CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at);
     CREATE INDEX IF NOT EXISTS idx_sessions_sector ON sessions(sector_id);
+
+    CREATE TABLE IF NOT EXISTS platforms (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE
+    );
+
+    CREATE TABLE IF NOT EXISTS machines (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE
+    );
+
+    CREATE TABLE IF NOT EXISTS occurrence_reasons (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE
+    );
+
+    CREATE TABLE IF NOT EXISTS production_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      operator_id INTEGER NOT NULL,
+      sector_id INTEGER NOT NULL,
+      lote TEXT NOT NULL,
+      metros REAL NOT NULL,
+      paineis INTEGER NOT NULL,
+      platform_id INTEGER,
+      machine_id INTEGER,
+      conserto INTEGER NOT NULL DEFAULT 0,
+      occurrence_reason_id INTEGER,
+      occurrence_note TEXT,
+      started_at TEXT NOT NULL,
+      ended_at TEXT,
+      duration_minutes REAL,
+      FOREIGN KEY (operator_id) REFERENCES operators(id),
+      FOREIGN KEY (sector_id) REFERENCES sectors(id),
+      FOREIGN KEY (platform_id) REFERENCES platforms(id),
+      FOREIGN KEY (machine_id) REFERENCES machines(id),
+      FOREIGN KEY (occurrence_reason_id) REFERENCES occurrence_reasons(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_prodlog_operator_started ON production_logs(operator_id, started_at);
   `);
 
   const countRes = native.exec("SELECT COUNT(*) AS c FROM operators");
@@ -118,6 +157,42 @@ export async function initDb() {
     }
     for (const n of ["Impressão", "Calandra", "Corte", "Costura", "Expedição"]) {
       native.run("INSERT INTO sectors (name) VALUES (?)", [n]);
+    }
+    persistDb(native);
+  }
+
+  const platformCount = native.exec("SELECT COUNT(*) AS c FROM platforms");
+  const pc =
+    platformCount.length && platformCount[0].values?.length
+      ? Number(platformCount[0].values[0][0])
+      : 0;
+  if (pc === 0) {
+    for (const n of ["CONS", "RDP ML", "ML", "BORA ML", "SHOPEE", "CONS LONA"]) {
+      native.run("INSERT INTO platforms (name) VALUES (?)", [n]);
+    }
+    persistDb(native);
+  }
+
+  const machineCount = native.exec("SELECT COUNT(*) AS c FROM machines");
+  const mc =
+    machineCount.length && machineCount[0].values?.length
+      ? Number(machineCount[0].values[0][0])
+      : 0;
+  if (mc === 0) {
+    for (const n of ["5", "6"]) {
+      native.run("INSERT INTO machines (name) VALUES (?)", [n]);
+    }
+    persistDb(native);
+  }
+
+  const occCount = native.exec("SELECT COUNT(*) AS c FROM occurrence_reasons");
+  const oc =
+    occCount.length && occCount[0].values?.length
+      ? Number(occCount[0].values[0][0])
+      : 0;
+  if (oc === 0) {
+    for (const n of ["Início", "Parou", "Voltou", "Ajuste", "Retrabalho", "Outro"]) {
+      native.run("INSERT INTO occurrence_reasons (name) VALUES (?)", [n]);
     }
     persistDb(native);
   }

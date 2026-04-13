@@ -21,6 +21,7 @@ import {
   fetchAdminSessions,
   fetchAdminStatus,
   fetchDashboard,
+  fetchProductionLogs,
   fetchReportSummary,
   getAdminToken,
   loginAdmin,
@@ -30,6 +31,7 @@ import {
   type AdminStatusRow,
   type DashboardData,
   type ReportSummary,
+  type ProductionLog,
   type Session,
 } from "./api";
 
@@ -123,6 +125,50 @@ function downloadRankingExcel(dash: DashboardData, fromDay: string, toDay: strin
   XLSX.writeFile(wb, fn);
 }
 
+function downloadFichaExcel(rows: ProductionLog[], fromDay: string, toDay: string) {
+  const meta: (string | number)[][] = [
+    ["Ficha diária de produção"],
+    ["Data início (filtro)", fromDay],
+    ["Data fim (filtro)", toDay],
+    [],
+  ];
+  const head = [
+    "Operador",
+    "Setor",
+    "Lote",
+    "Metros",
+    "Painéis",
+    "Plataforma",
+    "Máquina",
+    "Conserto",
+    "Ocorrência",
+    "Observação",
+    "Início",
+    "Fim",
+    "Duração (min no período)",
+  ];
+  const body = rows.map((r) => [
+    r.operator_name ?? "",
+    r.sector_name ?? "",
+    r.lote,
+    r.metros,
+    r.paineis,
+    r.platform_name ?? "",
+    r.machine_name ?? "",
+    r.conserto ? "SIM" : "",
+    r.occurrence_reason_name ?? "",
+    r.occurrence_note ?? "",
+    r.started_at,
+    r.ended_at ?? "",
+    r.minutes != null ? Math.round(r.minutes * 10) / 10 : "",
+  ]);
+  const ws = XLSX.utils.aoa_to_sheet([...meta, head, ...body]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Ficha");
+  const fn = `ficha_producao_${fromDay}_${toDay}.xlsx`.replace(/[/\\?*[\]:]/g, "-");
+  XLSX.writeFile(wb, fn);
+}
+
 export function Dashboard() {
   const [authed, setAuthed] = useState(() => !!getAdminToken());
   const [adminPass, setAdminPass] = useState("");
@@ -149,6 +195,7 @@ export function Dashboard() {
   const [trajRows, setTrajRows] = useState<Session[] | null>(null);
   const [trajLoading, setTrajLoading] = useState(false);
   const [trajErr, setTrajErr] = useState<string | null>(null);
+  const [prodLogs, setProdLogs] = useState<ProductionLog[] | null>(null);
 
   const refreshMaint = useCallback(async () => {
     const ops = await fetchAdminOperators();
@@ -333,6 +380,14 @@ export function Dashboard() {
     }
   }, [from, to, trajOpId]);
 
+  const exportFicha = useCallback(async () => {
+    const fromIso = startOfDay(new Date(from + "T12:00:00")).toISOString();
+    const toIso = endOfDay(new Date(to + "T12:00:00")).toISOString();
+    const rows = await fetchProductionLogs(fromIso, toIso);
+    setProdLogs(rows);
+    downloadFichaExcel(rows, from, to);
+  }, [from, to]);
+
   const opChoices = useMemo(() => {
     if (summary?.operators?.length) return summary.operators.map((x) => x.operator);
     return live.map((x) => x.operator);
@@ -454,8 +509,21 @@ export function Dashboard() {
           >
             Atualizar
           </button>
+          <button
+            type="button"
+            className="btn-ghost"
+            style={{ alignSelf: "flex-end", minHeight: 52 }}
+            onClick={() => void exportFicha()}
+          >
+            Exportar ficha (Excel)
+          </button>
         </div>
         {err && <div className="msg err">{err}</div>}
+        {prodLogs && (
+          <p className="muted" style={{ marginTop: 10, marginBottom: 0 }}>
+            Ficha exportada com {prodLogs.length} registros no período selecionado.
+          </p>
+        )}
       </div>
 
       <div className="card">

@@ -4,7 +4,9 @@ const MSG_SEM_API =
   "O servidor da API não respondeu. No PC, abra a pasta do projeto no terminal e rode: npm run dev — deixe as duas linhas [srv] e [web] abertas. Depois atualize esta página (F5). Site: porta 5173 · API: 3847.";
 import {
   clearOperatorToken,
+  endProductionLog,
   endActivity,
+  fetchCatalogs,
   fetchMe,
   fetchOperators,
   fetchSectors,
@@ -12,7 +14,10 @@ import {
   loginOperator,
   setOperatorToken,
   startActivity,
+  startProductionLog,
+  type CatalogItem,
   type Operator,
+  type ProductionLog,
   type Sector,
   type Session,
   type StopReason,
@@ -54,9 +59,25 @@ export function OperatorView() {
 
   const [sectorId, setSectorId] = useState<number | "">("");
   const [current, setCurrent] = useState<Session | null>(null);
+  const [currentProduction, setCurrentProduction] = useState<ProductionLog | null>(null);
   const [modal, setModal] = useState<ModalKind>(null);
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [platforms, setPlatforms] = useState<CatalogItem[]>([]);
+  const [machines, setMachines] = useState<CatalogItem[]>([]);
+  const [occurrences, setOccurrences] = useState<CatalogItem[]>([]);
+  const [prodMsg, setProdMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [prodLoading, setProdLoading] = useState(false);
+  const [prodForm, setProdForm] = useState({
+    lote: "",
+    metros: "",
+    paineis: "",
+    platformId: "",
+    machineId: "",
+    conserto: false,
+    occurrenceReasonId: "",
+    occurrenceNote: "",
+  });
 
   const loadLists = useCallback(() => {
     setLoginErr(null);
@@ -84,6 +105,7 @@ export function OperatorView() {
     if (!loggedOperator) return;
     const me = await fetchMe();
     setCurrent(me.current);
+    setCurrentProduction(me.currentProduction || null);
     if (sectorId === "" && sectors.length) setSectorId(sectors[0].id);
   }, [loggedOperator, sectorId, sectors.length]);
 
@@ -99,6 +121,17 @@ export function OperatorView() {
     }, 15000);
     return () => clearInterval(t);
   }, [loggedOperator, refresh]);
+
+  useEffect(() => {
+    if (!loggedOperator) return;
+    fetchCatalogs()
+      .then((c) => {
+        setPlatforms(c.platforms);
+        setMachines(c.machines);
+        setOccurrences(c.occurrences);
+      })
+      .catch(() => {});
+  }, [loggedOperator]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -172,6 +205,61 @@ export function OperatorView() {
       setMsg({ type: "err", text: e instanceof Error ? e.message : "Erro" });
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function doStartLote() {
+    if (!secSelected) {
+      setProdMsg({ type: "err", text: "Selecione o setor atual." });
+      return;
+    }
+    const lote = prodForm.lote.trim();
+    const metros = Number(prodForm.metros);
+    const paineis = Number(prodForm.paineis);
+    if (!lote) return setProdMsg({ type: "err", text: "Informe o lote." });
+    if (Number.isNaN(metros) || metros <= 0) {
+      return setProdMsg({ type: "err", text: "Metros deve ser maior que zero." });
+    }
+    if (!Number.isInteger(paineis) || paineis <= 0) {
+      return setProdMsg({ type: "err", text: "Painéis deve ser inteiro maior que zero." });
+    }
+    setProdLoading(true);
+    setProdMsg(null);
+    try {
+      await startProductionLog({
+        sectorId: sectorId as number,
+        lote,
+        metros,
+        paineis,
+        platformId: prodForm.platformId ? Number(prodForm.platformId) : undefined,
+        machineId: prodForm.machineId ? Number(prodForm.machineId) : undefined,
+        conserto: prodForm.conserto,
+        occurrenceReasonId: prodForm.occurrenceReasonId
+          ? Number(prodForm.occurrenceReasonId)
+          : undefined,
+        occurrenceNote: prodForm.occurrenceNote.trim() || undefined,
+      });
+      setProdMsg({ type: "ok", text: "Lote iniciado com sucesso." });
+      await refresh();
+    } catch (e) {
+      setProdMsg({ type: "err", text: e instanceof Error ? e.message : "Erro" });
+    } finally {
+      setProdLoading(false);
+    }
+  }
+
+  async function doEndLote() {
+    setProdLoading(true);
+    setProdMsg(null);
+    try {
+      await endProductionLog();
+      setProdMsg({ type: "ok", text: "Lote finalizado com sucesso." });
+      setProdForm((p) => ({ ...p, lote: "", metros: "", paineis: "" }));
+      await refresh();
+    } catch (e) {
+      setProdMsg({ type: "err", text: e instanceof Error ? e.message : "Erro" });
+    } finally {
+      setProdLoading(false);
     }
   }
 
@@ -281,6 +369,124 @@ export function OperatorView() {
             Início: {new Date(current.started_at).toLocaleString("pt-BR")}
           </p>
         )}
+      </div>
+
+      <div className="card">
+        <h2>Ficha digital do lote</h2>
+        <div className="row" style={{ flexWrap: "wrap", gap: 10 }}>
+          <input
+            className="select-big"
+            style={{ flex: "1 1 140px" }}
+            placeholder="Lote"
+            value={prodForm.lote}
+            onChange={(e) => setProdForm((p) => ({ ...p, lote: e.target.value }))}
+            disabled={!!currentProduction}
+          />
+          <input
+            className="select-big"
+            style={{ width: 120 }}
+            placeholder="Metros"
+            inputMode="decimal"
+            value={prodForm.metros}
+            onChange={(e) => setProdForm((p) => ({ ...p, metros: e.target.value }))}
+            disabled={!!currentProduction}
+          />
+          <input
+            className="select-big"
+            style={{ width: 120 }}
+            placeholder="Painéis"
+            inputMode="numeric"
+            value={prodForm.paineis}
+            onChange={(e) => setProdForm((p) => ({ ...p, paineis: e.target.value }))}
+            disabled={!!currentProduction}
+          />
+          <select
+            className="select-big"
+            style={{ flex: "1 1 160px" }}
+            value={prodForm.platformId}
+            onChange={(e) => setProdForm((p) => ({ ...p, platformId: e.target.value }))}
+            disabled={!!currentProduction}
+          >
+            <option value="">Plataforma</option>
+            {platforms.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+          <select
+            className="select-big"
+            style={{ width: 120 }}
+            value={prodForm.machineId}
+            onChange={(e) => setProdForm((p) => ({ ...p, machineId: e.target.value }))}
+            disabled={!!currentProduction}
+          >
+            <option value="">Máquina</option>
+            {machines.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="row" style={{ marginTop: 10, flexWrap: "wrap", gap: 10 }}>
+          <label className="muted" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input
+              type="checkbox"
+              checked={prodForm.conserto}
+              onChange={(e) => setProdForm((p) => ({ ...p, conserto: e.target.checked }))}
+              disabled={!!currentProduction}
+            />
+            Conserto
+          </label>
+          <select
+            className="select-big"
+            style={{ flex: "1 1 200px" }}
+            value={prodForm.occurrenceReasonId}
+            onChange={(e) => setProdForm((p) => ({ ...p, occurrenceReasonId: e.target.value }))}
+            disabled={!!currentProduction}
+          >
+            <option value="">Ocorrência</option>
+            {occurrences.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+          <input
+            className="select-big"
+            style={{ flex: "2 1 260px" }}
+            placeholder="Observação (opcional)"
+            value={prodForm.occurrenceNote}
+            onChange={(e) => setProdForm((p) => ({ ...p, occurrenceNote: e.target.value }))}
+            disabled={!!currentProduction}
+          />
+        </div>
+        <div className="row" style={{ marginTop: 12, gap: 8 }}>
+          <button
+            type="button"
+            className="btn-action btn-work"
+            disabled={prodLoading || !!currentProduction}
+            onClick={() => void doStartLote()}
+          >
+            INICIAR LOTE
+          </button>
+          <button
+            type="button"
+            className="btn-action btn-end"
+            disabled={prodLoading || !currentProduction}
+            onClick={() => void doEndLote()}
+          >
+            FINALIZAR LOTE
+          </button>
+        </div>
+        {currentProduction && (
+          <p className="muted" style={{ marginTop: 10 }}>
+            Em produção: lote <strong>{currentProduction.lote}</strong> — início{" "}
+            {new Date(currentProduction.started_at).toLocaleString("pt-BR")}
+          </p>
+        )}
+        {prodMsg && <div className={`msg ${prodMsg.type === "err" ? "err" : "ok"}`}>{prodMsg.text}</div>}
       </div>
 
       <div className="card">
