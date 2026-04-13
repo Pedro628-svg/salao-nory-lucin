@@ -9,7 +9,7 @@ export function periodDaysInclusive(fromIso, toIso) {
 
 /**
  * Minutos de carga por dia: se `minutos_disponiveis_dia` estiver preenchido (>0), usa-o;
- * senão deriva de horas/dia (tempo_disponivel × 60).
+ * senão deriva do legado tempo_disponivel (horas) × 60.
  */
 export function minutosDisponiveisPorDiaEfetivo(minutosCadastroDia, tempoDisponivelHorasDia) {
   const mc = minutosCadastroDia;
@@ -29,7 +29,7 @@ export function minutosDisponiveisPeriodo(tempoDisponivelHorasDia, fromIso, toIs
 }
 
 /**
- * Carga do operador no intervalo (cadastro: minutos/dia opcional + horas/dia).
+ * Carga do operador no intervalo (cadastro: minutos/dia; legado: deriva de tempo_disponivel).
  */
 export function cargaOperadorNoPeriodo(op, fromIso, toIso) {
   const porDia = minutosDisponiveisPorDiaEfetivo(

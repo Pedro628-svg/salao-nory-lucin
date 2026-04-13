@@ -249,22 +249,23 @@ app.get("/api/admin/operators", requireAdmin, (_req, res) => {
 app.post("/api/operators", requireAdmin, (req, res) => {
   const name = String(req.body?.name ?? "").trim();
   if (!name) return res.status(400).json({ error: "Nome é obrigatório." });
-  let tempo = Number(req.body?.tempo_disponivel);
-  if (Number.isNaN(tempo) || tempo < 0 || tempo > 24) tempo = 8;
   const pin = typeof req.body?.pin === "string" ? req.body.pin : "";
   if (pin.length < 4) {
     return res.status(400).json({ error: "PIN com mínimo 4 caracteres é obrigatório." });
   }
-  let minutosDia = null;
-  if (req.body?.minutos_disponiveis_dia != null && req.body?.minutos_disponiveis_dia !== "") {
-    const m = Number(req.body.minutos_disponiveis_dia);
-    if (Number.isNaN(m) || m <= 0 || m > 1440) {
-      return res.status(400).json({
-        error: "minutos_disponiveis_dia: use um valor entre 1 e 1440 ou omita o campo.",
-      });
-    }
-    minutosDia = m;
+  if (req.body?.minutos_disponiveis_dia == null || req.body?.minutos_disponiveis_dia === "") {
+    return res.status(400).json({
+      error: "Minutos disponíveis por dia são obrigatórios (1–1440).",
+    });
   }
+  const m = Number(req.body.minutos_disponiveis_dia);
+  if (Number.isNaN(m) || m <= 0 || m > 1440) {
+    return res.status(400).json({
+      error: "minutos_disponiveis_dia: use um valor entre 1 e 1440.",
+    });
+  }
+  const minutosDia = m;
+  const tempo = Math.round((minutosDia / 60) * 1000) / 1000;
   let produtividade_setor_id = null;
   if (req.body?.produtividade_setor_id != null && req.body?.produtividade_setor_id !== "") {
     const sid = Number(req.body.produtividade_setor_id);
@@ -304,7 +305,7 @@ app.post("/api/operators", requireAdmin, (req, res) => {
   });
 });
 
-/** Atualiza nome, horas/dia e/ou PIN (gestão). */
+/** Atualiza nome, minutos/dia (obrigatório se enviado), PIN (gestão). tempo_disponivel é derivado de minutos÷60. */
 app.patch("/api/operators/:id", requireAdmin, (req, res) => {
   const id = Number(req.params.id);
   if (!id) return res.status(400).json({ error: "ID inválido." });
@@ -320,28 +321,26 @@ app.patch("/api/operators/:id", requireAdmin, (req, res) => {
     b.name !== undefined && b.name !== null ? String(b.name).trim() : row.name;
   if (!name) return res.status(400).json({ error: "Nome inválido." });
 
-  let tempo_disponivel = row.tempo_disponivel ?? 8;
-  if (b.tempo_disponivel !== undefined && b.tempo_disponivel !== null) {
-    tempo_disponivel = Number(b.tempo_disponivel);
-    if (Number.isNaN(tempo_disponivel) || tempo_disponivel < 0 || tempo_disponivel > 24) {
-      return res.status(400).json({ error: "tempo_disponivel inválido (0–24 h/dia)." });
-    }
-  }
-
   let minutos_disponiveis_dia = row.minutos_disponiveis_dia;
   if (Object.prototype.hasOwnProperty.call(b, "minutos_disponiveis_dia")) {
     const raw = b.minutos_disponiveis_dia;
     if (raw === null || raw === "") {
-      minutos_disponiveis_dia = null;
-    } else {
-      const m = Number(raw);
-      if (Number.isNaN(m) || m <= 0 || m > 1440) {
-        return res.status(400).json({
-          error: "minutos_disponiveis_dia: use 1–1440 ou vazio para usar só horas/dia.",
-        });
-      }
-      minutos_disponiveis_dia = m;
+      return res.status(400).json({
+        error: "Minutos disponíveis por dia é obrigatório (1–1440).",
+      });
     }
+    const m = Number(raw);
+    if (Number.isNaN(m) || m <= 0 || m > 1440) {
+      return res.status(400).json({
+        error: "minutos_disponiveis_dia: use um valor entre 1 e 1440.",
+      });
+    }
+    minutos_disponiveis_dia = m;
+  }
+
+  let tempo_disponivel = row.tempo_disponivel ?? 8;
+  if (minutos_disponiveis_dia != null && Number(minutos_disponiveis_dia) > 0) {
+    tempo_disponivel = Math.round((Number(minutos_disponiveis_dia) / 60) * 1000) / 1000;
   }
 
   let produtividade_setor_id = row.produtividade_setor_id;
@@ -732,13 +731,31 @@ app.get("/api/production/logs", requireAdmin, (req, res) => {
 
 app.get("/api/me", requireOperator, (req, res) => {
   const op = db
-    .prepare("SELECT id, name FROM operators WHERE id = ?")
+    .prepare(
+      "SELECT id, name, tempo_disponivel, minutos_disponiveis_dia FROM operators WHERE id = ?"
+    )
     .get(req.operatorId);
+  if (!op) {
+    return res.status(404).json({ error: "Operador não encontrado." });
+  }
   const current = getOpenSession(req.operatorId);
   const openProductionLogs = getOpenProductionLogs(req.operatorId);
   const currentProduction = getOpenProductionLog(req.operatorId);
+  const minutosCargaDia =
+    Math.round(
+      minutosDisponiveisPorDiaEfetivo(
+        op.minutos_disponiveis_dia,
+        op.tempo_disponivel ?? 8
+      ) * 10
+    ) / 10;
   res.json({
-    operator: op,
+    operator: {
+      id: op.id,
+      name: op.name,
+      minutos_disponiveis_dia:
+        op.minutos_disponiveis_dia != null ? Number(op.minutos_disponiveis_dia) : null,
+      minutos_carga_dia: minutosCargaDia,
+    },
     current: current || null,
     openProductionLogs,
     currentProduction: currentProduction || null,

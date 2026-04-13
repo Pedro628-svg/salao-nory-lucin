@@ -38,6 +38,10 @@ async function parseJson(r: Response): Promise<{ error?: string } & Record<strin
 export type Operator = {
   id: number;
   name: string;
+  /** Cadastro em minutos líquidos/dia (quando definido). Só em login e /api/me. */
+  minutos_disponiveis_dia?: number | null;
+  /** Minutos/dia usados na carga (igual à gestão). Só em login e /api/me. */
+  minutos_carga_dia?: number;
 };
 
 export type AdminOperator = Operator & {
@@ -144,9 +148,8 @@ export async function fetchAdminOperators(): Promise<AdminOperator[]> {
 
 export async function createAdminOperator(body: {
   name: string;
-  tempo_disponivel?: number;
   pin: string;
-  minutos_disponiveis_dia?: number | null;
+  minutos_disponiveis_dia: number;
   produtividade_setor_id?: number | null;
 }): Promise<AdminOperator> {
   const t = getAdminToken();
@@ -167,9 +170,8 @@ export async function updateAdminOperator(
   id: number,
   body: Partial<{
     name: string;
-    tempo_disponivel: number;
     pin: string;
-    minutos_disponiveis_dia: number | null;
+    minutos_disponiveis_dia: number;
     produtividade_setor_id: number | null;
   }>
 ): Promise<AdminOperator> {
@@ -198,7 +200,13 @@ export async function deleteAdminOperator(id: number): Promise<void> {
 }
 
 export type AdminStatusRow = {
-  operator: { id: number; name: string; tempo_disponivel: number };
+  operator: {
+    id: number;
+    name: string;
+    tempo_disponivel: number;
+    minutos_disponiveis_dia?: number | null;
+    minutos_carga_dia?: number;
+  };
   current: Session | null;
 };
 
@@ -513,7 +521,7 @@ export type DashboardData = {
     realEfficiency: number | null;
     totalMinutes: number;
     tempo_disponivel_h_dia: number;
-    /** Minutos disponíveis no período (h/dia cadastro × dias do intervalo). */
+    /** Minutos disponíveis no período (min/dia cadastro × dias do intervalo). */
     minutos_disponiveis_periodo: number;
     eficiencia_carga_percent: number;
   }[];

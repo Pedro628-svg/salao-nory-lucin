@@ -13,6 +13,7 @@ import {
   YAxis,
 } from "recharts";
 import * as XLSX from "xlsx";
+import { BrandHeader } from "./BrandHeader";
 import {
   clearAdminToken,
   createAdminCatalogItem,
@@ -279,11 +280,10 @@ export function Dashboard() {
   const [live, setLive] = useState<AdminStatusRow[]>([]);
   const [maintOps, setMaintOps] = useState<AdminOperator[]>([]);
   const [drafts, setDrafts] = useState<
-    Record<number, { name: string; tempo: string; pin: string; minutos: string; prodSetorId: string }>
+    Record<number, { name: string; pin: string; minutos: string; prodSetorId: string }>
   >({});
   const [newOp, setNewOp] = useState({
     name: "",
-    tempo: "8",
     pin: "",
     minutos: "",
     prodSetorId: "",
@@ -341,19 +341,17 @@ export function Dashboard() {
       return sd;
     });
     setDrafts(() => {
-      const d: Record<
-        number,
-        { name: string; tempo: string; pin: string; minutos: string; prodSetorId: string }
-      > = {};
+      const d: Record<number, { name: string; pin: string; minutos: string; prodSetorId: string }> =
+        {};
       for (const o of ops) {
+        const minCad =
+          o.minutos_disponiveis_dia != null && o.minutos_disponiveis_dia !== undefined
+            ? Number(o.minutos_disponiveis_dia)
+            : Math.round((o.tempo_disponivel ?? 8) * 60);
         d[o.id] = {
           name: o.name,
-          tempo: String(o.tempo_disponivel),
           pin: "",
-          minutos:
-            o.minutos_disponiveis_dia != null && o.minutos_disponiveis_dia !== undefined
-              ? String(o.minutos_disponiveis_dia)
-              : "",
+          minutos: String(minCad),
           prodSetorId:
             o.produtividade_setor_id != null ? String(o.produtividade_setor_id) : "",
         };
@@ -501,33 +499,21 @@ export function Dashboard() {
     setMaintBusy(true);
     setMaintErr(null);
     try {
+      const mm = Number(dr.minutos);
+      if (Number.isNaN(mm) || mm <= 0 || mm > 1440) {
+        throw new Error("Minutos disponíveis por dia: use 1–1440 (valor líquido, após intervalos).");
+      }
       const body: {
         name: string;
-        tempo_disponivel: number;
         pin?: string;
-        minutos_disponiveis_dia: number | null;
+        minutos_disponiveis_dia: number;
         produtividade_setor_id: number | null;
       } = {
         name: dr.name.trim(),
-        tempo_disponivel: Number(dr.tempo),
-        minutos_disponiveis_dia: null,
+        minutos_disponiveis_dia: mm,
         produtividade_setor_id: dr.prodSetorId === "" ? null : Number(dr.prodSetorId),
       };
       if (!body.name) throw new Error("Nome não pode ficar vazio.");
-      if (
-        Number.isNaN(body.tempo_disponivel) ||
-        body.tempo_disponivel < 0 ||
-        body.tempo_disponivel > 24
-      ) {
-        throw new Error("Horas disponíveis por dia: use um valor entre 0 e 24.");
-      }
-      if (dr.minutos.trim() !== "") {
-        const mm = Number(dr.minutos);
-        if (Number.isNaN(mm) || mm <= 0 || mm > 1440) {
-          throw new Error("Minutos/dia líquidos: use 1–1440 ou deixe vazio (usa horas × 60).");
-        }
-        body.minutos_disponiveis_dia = mm;
-      }
       if (
         body.produtividade_setor_id != null &&
         (Number.isNaN(body.produtividade_setor_id) || body.produtividade_setor_id <= 0)
@@ -551,23 +537,16 @@ export function Dashboard() {
     try {
       const name = newOp.name.trim();
       if (!name) throw new Error("Nome é obrigatório.");
-      const tempo = Number(newOp.tempo);
-      if (Number.isNaN(tempo) || tempo < 0 || tempo > 24) {
-        throw new Error("Horas/dia entre 0 e 24.");
-      }
       if (newOp.pin.length < 4) throw new Error("PIN com mínimo 4 caracteres.");
+      const mm = Number(newOp.minutos);
+      if (Number.isNaN(mm) || mm <= 0 || mm > 1440) {
+        throw new Error("Minutos disponíveis por dia: use 1–1440.");
+      }
       const createBody: Parameters<typeof createAdminOperator>[0] = {
         name,
-        tempo_disponivel: tempo,
         pin: newOp.pin,
+        minutos_disponiveis_dia: mm,
       };
-      if (newOp.minutos.trim() !== "") {
-        const mm = Number(newOp.minutos);
-        if (Number.isNaN(mm) || mm <= 0 || mm > 1440) {
-          throw new Error("Minutos/dia: 1–1440 ou vazio.");
-        }
-        createBody.minutos_disponiveis_dia = mm;
-      }
       if (newOp.prodSetorId !== "") {
         createBody.produtividade_setor_id = Number(newOp.prodSetorId);
         if (Number.isNaN(createBody.produtividade_setor_id)) {
@@ -575,7 +554,7 @@ export function Dashboard() {
         }
       }
       await createAdminOperator(createBody);
-      setNewOp({ name: "", tempo: "8", pin: "", minutos: "", prodSetorId: "" });
+      setNewOp({ name: "", pin: "", minutos: "", prodSetorId: "" });
       await refreshMaint();
     } catch (e) {
       setMaintErr(e instanceof Error ? e.message : "Erro");
@@ -746,10 +725,10 @@ export function Dashboard() {
     return (
       <div className="layout">
         <header className="topbar">
-          <h1>Acompanhamento (gestão)</h1>
+          <BrandHeader />
         </header>
         <div className="card">
-          <h2>Entrar</h2>
+          <h2>Entrar — acompanhamento (gestão)</h2>
           <p className="muted" style={{ marginTop: 0 }}>
             Área só para quem acompanha indicadores. Operadores usam só a página inicial do sistema.
           </p>
@@ -783,7 +762,7 @@ export function Dashboard() {
   return (
     <div className="layout">
       <header className="topbar">
-        <h1>Acompanhamento (gestão)</h1>
+        <BrandHeader />
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           <nav className="dash-tabs" aria-label="Área de gestão">
             <button
@@ -874,7 +853,7 @@ export function Dashboard() {
             <thead>
               <tr>
                 <th>Operador</th>
-                <th>h/dia (cadastro)</th>
+                <th>Min/dia (cadastro)</th>
                 <th>Posto (setor)</th>
                 <th>Situação</th>
                 <th>Desde</th>
@@ -894,7 +873,13 @@ export function Dashboard() {
                   return (
                     <tr key={row.operator.id}>
                       <td>{row.operator.name}</td>
-                      <td className="pct">{row.operator.tempo_disponivel} h</td>
+                      <td className="pct">
+                        {row.operator.minutos_carga_dia != null
+                          ? `${row.operator.minutos_carga_dia} min`
+                          : row.operator.minutos_disponiveis_dia != null
+                            ? `${row.operator.minutos_disponiveis_dia} min`
+                            : `${Math.round((row.operator.tempo_disponivel ?? 8) * 60)} min`}
+                      </td>
                       <td>{cur ? cur.sector_name : "—"}</td>
                       <td>{cur ? situacaoPt(cur) : "Sem atividade registada"}</td>
                       <td>{cur ? fmtDateTime(cur.started_at) : "—"}</td>
@@ -1253,8 +1238,8 @@ export function Dashboard() {
             (total − parado sem serviço).
             <br />
             <strong>Efic. vs carga:</strong> minutos a trabalhar no período ÷ minutos disponíveis
-            (horas/dia cadastradas na Manutenção × dias do período). Pode ultrapassar 100% se houver
-            horas além da carga.
+            (minutos/dia cadastrados na Manutenção × dias do período). Pode ultrapassar 100% se houver
+            tempo além da carga.
             <br />
             <span style={{ color: "#f87171" }}>■</span> efic. vs carga &lt; 70% ·{" "}
             <span style={{ color: "#fb923c" }}>■</span> 70–90% ·{" "}
@@ -1323,8 +1308,8 @@ export function Dashboard() {
             </button>
           </div>
           <p className="muted" style={{ marginTop: 0, marginBottom: 12 }}>
-            “Min. disponíveis” = tempo cadastrado por dia × número de dias do intervalo (só minutos, por
-            operador).
+            “Min. disponíveis” = minutos disponíveis por dia (cadastro) × número de dias do intervalo
+            (por operador).
           </p>
           <ol style={{ margin: 0, paddingLeft: 20, lineHeight: 1.8 }}>
             {dash.ranking.map((r, i) => (
@@ -1430,11 +1415,10 @@ export function Dashboard() {
         <div className="card">
           <h2>Manutenção de operadores</h2>
           <p className="muted" style={{ marginTop: 0 }}>
-            Horas/dia entram na carga; se preencher <strong>min/dia</strong>, esse valor líquido (já
-            descontando almoço/intervalos, como na planilha) substitui horas×60. O setor &quot;meta
-            metros&quot; fixa qual fórmula (m/min × máquinas) usar; se vazio, o sistema usa o setor
-            onde o operador teve mais tempo em &quot;trabalhando&quot; no período. PIN obrigatório
-            para novo utilizador.
+            <strong>Minutos/dia</strong> é o tempo líquido disponível (já descontando almoço e
+            intervalos, como na planilha). O setor &quot;meta metros&quot; fixa qual fórmula (m/min ×
+            máquinas) usar; se vazio, o sistema usa o setor onde o operador teve mais tempo em
+            &quot;trabalhando&quot; no período. PIN obrigatório para novo utilizador.
           </p>
           {maintErr && <div className="msg err">{maintErr}</div>}
 
@@ -1454,29 +1438,17 @@ export function Dashboard() {
               />
             </label>
             <label className="muted" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              Horas/dia
-              <input
-                type="number"
-                min={0}
-                max={24}
-                step={0.5}
-                className="select-big"
-                style={{ width: 100 }}
-                value={newOp.tempo}
-                onChange={(e) => setNewOp((p) => ({ ...p, tempo: e.target.value }))}
-              />
-            </label>
-            <label className="muted" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              Min/dia (opcional)
+              Minutos/dia disponíveis
               <input
                 type="number"
                 min={1}
                 max={1440}
                 className="select-big"
-                style={{ width: 110 }}
+                style={{ width: 120 }}
                 value={newOp.minutos}
                 onChange={(e) => setNewOp((p) => ({ ...p, minutos: e.target.value }))}
                 placeholder="ex.: 390"
+                required
               />
             </label>
             <label className="muted" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -1522,7 +1494,6 @@ export function Dashboard() {
               <thead>
                 <tr>
                   <th>Nome</th>
-                  <th>h/dia</th>
                   <th>Min/dia</th>
                   <th>Meta metros</th>
                   <th>PIN</th>
@@ -1551,28 +1522,10 @@ export function Dashboard() {
                       <td>
                         <input
                           type="number"
-                          min={0}
-                          max={24}
-                          step={0.5}
-                          className="select-big"
-                          style={{ width: 88 }}
-                          value={d.tempo}
-                          onChange={(e) =>
-                            setDrafts((p) => ({
-                              ...p,
-                              [op.id]: { ...p[op.id], tempo: e.target.value },
-                            }))
-                          }
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
                           min={1}
                           max={1440}
                           className="select-big"
-                          style={{ width: 88 }}
-                          placeholder="—"
+                          style={{ width: 100 }}
                           value={d.minutos}
                           onChange={(e) =>
                             setDrafts((p) => ({

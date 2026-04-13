@@ -113,13 +113,16 @@ export function OperatorView() {
   useEffect(() => {
     if (!getOperatorToken()) return;
     fetchMe()
-      .then((me) => setLoggedOperator(me.operator))
+      .then((me) => {
+        setLoggedOperator(me.operator);
+      })
       .catch(() => clearOperatorToken());
   }, []);
 
   const refresh = useCallback(async () => {
     if (!loggedOperator) return;
     const me = await fetchMe();
+    setLoggedOperator(me.operator);
     setCurrent(me.current);
     const open = me.openProductionLogs?.length
       ? me.openProductionLogs
@@ -376,6 +379,15 @@ export function OperatorView() {
             <p className="muted" style={{ margin: "8px 0 0" }}>
               Setor atual e botões abaixo. Para trocar de pessoa, saia e entre com outro PIN.
             </p>
+            {loggedOperator.minutos_carga_dia != null && (
+              <p className="muted" style={{ margin: "8px 0 0", fontSize: "0.9rem" }}>
+                Minutos disponíveis por dia (cadastro):{" "}
+                <strong>{loggedOperator.minutos_carga_dia} min</strong>
+                {loggedOperator.minutos_disponiveis_dia != null
+                  ? " — tempo líquido, já com almoço e intervalos descontados."
+                  : ""}
+              </p>
+            )}
           </div>
           <button type="button" className="btn-ghost" onClick={handleLogout}>
             Sair

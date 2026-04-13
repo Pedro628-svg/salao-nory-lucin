@@ -1,4 +1,5 @@
 import { Route, Routes } from "react-router-dom";
+import { BrandHeader } from "./BrandHeader";
 import { OperatorView } from "./OperatorView";
 import { Dashboard } from "./Dashboard";
 
@@ -10,7 +11,7 @@ export default function App() {
         element={
           <div className="layout">
             <header className="topbar">
-              <h1>Registo — chão de fábrica</h1>
+              <BrandHeader />
             </header>
             <OperatorView />
           </div>

@@ -1,5 +1,6 @@
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
+import { minutosDisponiveisPorDiaEfetivo } from "./operatorMetrics.js";
 
 export function getJwtSecret() {
   const s = process.env.JWT_SECRET;
@@ -87,14 +88,34 @@ export function setupAuth(app, db) {
     if (!bcrypt.compareSync(pin, row.pin_hash)) {
       return res.status(401).json({ error: "PIN incorreto." });
     }
-    const op = db.prepare("SELECT id, name FROM operators WHERE id = ?").get(operatorId);
+    const op = db
+      .prepare(
+        "SELECT id, name, tempo_disponivel, minutos_disponiveis_dia FROM operators WHERE id = ?"
+      )
+      .get(operatorId);
     if (!op) return res.status(404).json({ error: "Operador inválido." });
     const token = jwt.sign(
       { role: "operator", operatorId },
       secret(),
       { expiresIn: "12h" }
     );
-    res.json({ token, operator: op });
+    const minutosCargaDia =
+      Math.round(
+        minutosDisponiveisPorDiaEfetivo(
+          op.minutos_disponiveis_dia,
+          op.tempo_disponivel ?? 8
+        ) * 10
+      ) / 10;
+    res.json({
+      token,
+      operator: {
+        id: op.id,
+        name: op.name,
+        minutos_disponiveis_dia:
+          op.minutos_disponiveis_dia != null ? Number(op.minutos_disponiveis_dia) : null,
+        minutos_carga_dia: minutosCargaDia,
+      },
+    });
   });
 
   return { requireAdmin, requireOperator };
