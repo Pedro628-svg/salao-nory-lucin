@@ -414,11 +414,19 @@ export function OperatorView() {
 
       <div className="card">
         <h2>Situação agora</h2>
-        <span className={pill.className}>{pill.text}</span>
+        <div className="status-card">
+          <span className={`${pill.className} status-main`}>{pill.text}</span>
+          <span className="status-help muted">Atualiza automaticamente a cada ~15 segundos.</span>
+        </div>
         {current && (
-          <p className="muted" style={{ marginTop: 10 }}>
-            Início: {new Date(current.started_at).toLocaleString("pt-BR")}
-          </p>
+          <div className="status-meta">
+            <p className="muted" style={{ marginTop: 10, marginBottom: 4 }}>
+              Início: {new Date(current.started_at).toLocaleString("pt-BR")}
+            </p>
+            <p className="muted" style={{ margin: 0 }}>
+              Tempo em curso: <strong>{formatElapsedSince(current.started_at)}</strong>
+            </p>
+          </div>
         )}
       </div>
 
@@ -600,7 +608,7 @@ export function OperatorView() {
           do turno se <strong>não</strong> for começar direto por <strong>Iniciar lote</strong> (a ficha
           pode abrir &quot;Trabalhando&quot; sozinha).
         </p>
-        <div className="btn-grid">
+        <div className="btn-grid action-grid">
           <button
             type="button"
             className="btn-action btn-work"
@@ -634,7 +642,15 @@ export function OperatorView() {
             FINALIZAR
           </button>
         </div>
-        {msg && <div className={`msg ${msg.type === "err" ? "err" : "ok"}`}>{msg.text}</div>}
+        {msg && (
+          <div
+            className={`msg ${msg.type === "err" ? "err" : "ok"}`}
+            role="status"
+            aria-live="polite"
+          >
+            {msg.text}
+          </div>
+        )}
       </div>
 
       {modal === "parado" && (
