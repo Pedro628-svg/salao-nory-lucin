@@ -74,6 +74,10 @@ function fmtMetros(v: number | null) {
   return `${Math.round(v * 100) / 100} m`;
 }
 
+function parseLocaleNumber(raw: string): number {
+  return Number(raw.trim().replace(",", "."));
+}
+
 const COLORS = ["#22c55e", "#eab308", "#ef4444", "#a78bfa", "#38bdf8"];
 
 function corEficienciaCad(pct: number): string {
@@ -631,14 +635,14 @@ export function Dashboard() {
       let prod_metros_por_minuto: number | null = null;
       let prod_maquinas_equiv: number | null = null;
       if (mRaw !== "") {
-        const v = Number(mRaw);
+        const v = parseLocaleNumber(mRaw);
         if (Number.isNaN(v) || v < 0 || v > 500) {
           throw new Error("Metros por minuto: use 0–500 ou vazio (sem meta neste setor).");
         }
         prod_metros_por_minuto = v > 0 ? v : null;
       }
       if (maqRaw !== "") {
-        const v = Number(maqRaw);
+        const v = parseLocaleNumber(maqRaw);
         if (Number.isNaN(v) || v < 0 || v > 50) {
           throw new Error("Máquinas equivalentes: use 0–50 ou vazio.");
         }
