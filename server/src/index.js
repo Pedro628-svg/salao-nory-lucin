@@ -57,6 +57,20 @@ const CATALOG_TABLES = {
     usageColumn: "occurrence_reason_id",
   },
 };
+const LOTE_FLOW = ["Impressão", "Calandra", "Corte", "Costura", "Expedição"];
+
+function normalizeText(v) {
+  return String(v || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+function loteStageIndexBySectorName(name) {
+  const n = normalizeText(name);
+  return LOTE_FLOW.findIndex((x) => normalizeText(x) === n);
+}
 
 function getOpenSession(operatorId) {
   return db
@@ -608,7 +622,8 @@ app.post("/api/production/start", requireOperator, (req, res) => {
   if (!Number.isInteger(paineis) || paineis <= 0) {
     return res.status(400).json({ error: "Painéis deve ser inteiro maior que zero." });
   }
-  if (!db.prepare("SELECT id FROM sectors WHERE id = ?").get(sectorId)) {
+  const sectorRow = db.prepare("SELECT id, name FROM sectors WHERE id = ?").get(sectorId);
+  if (!sectorRow) {
     return res.status(404).json({ error: "Setor inválido." });
   }
   if (platformId && !db.prepare("SELECT id FROM platforms WHERE id = ?").get(platformId)) {
@@ -636,6 +651,52 @@ app.post("/api/production/start", requireOperator, (req, res) => {
       error:
         "Já existe lote aberto nesta máquina. Finalize esse lote ou escolha outra máquina.",
     });
+  }
+
+  // Regra de fluxo do lote: Impressão -> Calandra -> Corte -> Costura -> Expedição.
+  // Não permite iniciar o mesmo lote duas vezes no mesmo posto.
+  const currentStage = loteStageIndexBySectorName(sectorRow.name);
+  if (currentStage < 0) {
+    return res.status(400).json({
+      error: `O setor "${sectorRow.name}" não faz parte do fluxo padrão do lote.`,
+    });
+  }
+  const loteHistory = db
+    .prepare(
+      `SELECT DISTINCT p.sector_id, s.name AS sector_name
+       FROM production_logs p
+       JOIN sectors s ON s.id = p.sector_id
+       WHERE p.lote = ?`
+    )
+    .all(lote);
+  const usedStages = loteHistory
+    .map((x) => loteStageIndexBySectorName(x.sector_name))
+    .filter((x) => x >= 0);
+  const alreadyUsed = usedStages.includes(currentStage);
+  if (alreadyUsed) {
+    return res.status(400).json({
+      error: `O lote "${lote}" já passou por ${sectorRow.name}. Avance para o próximo posto.`,
+    });
+  }
+  if (usedStages.length === 0) {
+    if (currentStage !== 0) {
+      return res.status(400).json({
+        error: `O lote "${lote}" deve iniciar em ${LOTE_FLOW[0]}.`,
+      });
+    }
+  } else {
+    const highestStage = Math.max(...usedStages);
+    const expectedStage = highestStage + 1;
+    if (expectedStage >= LOTE_FLOW.length) {
+      return res.status(400).json({
+        error: `O lote "${lote}" já concluiu o fluxo até ${LOTE_FLOW[LOTE_FLOW.length - 1]}.`,
+      });
+    }
+    if (currentStage !== expectedStage) {
+      return res.status(400).json({
+        error: `O lote "${lote}" deve seguir para ${LOTE_FLOW[expectedStage]}.`,
+      });
+    }
   }
 
   const t = nowIso();
