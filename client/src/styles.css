@@ -26,17 +26,18 @@ body {
   color: var(--text);
   -webkit-tap-highlight-color: transparent;
   background-color: var(--bg);
+  /* Fundo fiel à arte da marca: manter a composição completa sem cortar os logos. */
   background-image: linear-gradient(
       160deg,
-      rgba(12, 12, 12, 0.82) 0%,
-      rgba(15, 23, 42, 0.78) 50%,
-      rgba(12, 12, 12, 0.85) 100%
+      rgba(7, 10, 20, 0.62) 0%,
+      rgba(8, 18, 42, 0.54) 50%,
+      rgba(6, 9, 18, 0.68) 100%
     ),
-    url("/produtividade-wear-bg.png");
-  background-size: cover;
-  background-position: center;
+    url("/grupo-wear-brand.png");
+  background-size: cover, contain;
+  background-position: center, center top;
   background-attachment: fixed;
-  background-repeat: no-repeat;
+  background-repeat: no-repeat, no-repeat;
 }
 
 #root {
@@ -61,12 +62,6 @@ a {
   gap: 12px;
   margin-bottom: 20px;
   flex-wrap: wrap;
-}
-
-.topbar h1 {
-  margin: 0;
-  font-size: 1.25rem;
-  font-weight: 700;
 }
 
 .brand {
@@ -144,13 +139,22 @@ a {
 }
 
 .card {
-  background: rgba(30, 41, 59, 0.88);
+  background: rgba(22, 32, 50, 0.8);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   border-radius: var(--radius);
   padding: 20px;
   border: 1px solid var(--surface2);
   margin-bottom: 16px;
+}
+
+@media (max-width: 900px) {
+  html,
+  body {
+    background-size: cover, cover;
+    background-position: center, center;
+    background-attachment: scroll;
+  }
 }
 
 .card h2 {
