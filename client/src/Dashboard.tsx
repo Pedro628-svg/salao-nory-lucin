@@ -78,6 +78,10 @@ function parseLocaleNumber(raw: string): number {
   return Number(raw.trim().replace(",", "."));
 }
 
+function eficienciaUtilMin(totalMin: number, stoppedNoServiceMin: number): number {
+  return Math.max(0, totalMin - stoppedNoServiceMin);
+}
+
 const COLORS = ["#22c55e", "#eab308", "#ef4444", "#a78bfa", "#38bdf8"];
 
 function corEficienciaCad(pct: number): string {
@@ -1177,83 +1181,42 @@ export function Dashboard() {
               <thead>
                 <tr>
                   <th>Operador</th>
+                  <th>Min. disponíveis/dia</th>
                   <th>Total</th>
-                  <th>Trabalhando</th>
                   <th>Parado s/ serviço</th>
-                  <th>Parado problema</th>
-                  <th>Deslocado</th>
-                  <th>Produtividade (tempo)</th>
-                  <th>Efic. real (tempo)</th>
-                  <th>Min. disponíveis (período)</th>
-                  <th>Efic. vs carga (%)</th>
-                  <th>Meta metros</th>
-                  <th>Real metros</th>
-                  <th>% prod. metros</th>
-                  <th>Setor (fórmula)</th>
+                  <th>Produtividade (tempo total)</th>
+                  <th>Eficiência (total - s/ serviço)</th>
                 </tr>
               </thead>
               <tbody>
                 {summary.operators.map((o) => (
                   <tr key={o.operator.id}>
                     <td>{o.operator.name}</td>
-                    <td className="pct">{fmtMin(o.total)}</td>
-                    <td className="pct">{fmtMin(o.productive)}</td>
-                    <td className="pct">{fmtMin(o.stoppedNoService)}</td>
-                    <td className="pct">{fmtMin(o.stoppedProblem)}</td>
-                    <td className="pct">{fmtMin(o.travel)}</td>
-                    <td className="pct">{fmtPct(o.productivity)}</td>
-                    <td className="pct">{fmtPct(o.realEfficiency)}</td>
-                    <td className="pct">{fmtMin(o.minutos_disponiveis_periodo)}</td>
-                    <td
-                      className="pct"
-                      style={{
-                        color: corEficienciaCad(o.eficiencia_carga_percent),
-                        fontWeight: 600,
-                      }}
-                    >
-                      {o.eficiencia_carga_percent}%
-                    </td>
-                    <td className="pct">{fmtMetros(o.metros_meta_periodo)}</td>
-                    <td className="pct">{fmtMetros(o.metros_reais_periodo)}</td>
-                    <td
-                      className="pct"
-                      style={{
-                        color:
-                          o.produtividade_metros_percent != null
-                            ? corEficienciaCad(o.produtividade_metros_percent)
-                            : undefined,
-                        fontWeight: 600,
-                      }}
-                    >
-                      {o.produtividade_metros_percent != null
-                        ? `${o.produtividade_metros_percent}%`
+                    <td className="pct">
+                      {o.minutos_disponiveis_por_dia != null
+                        ? `${Math.round(o.minutos_disponiveis_por_dia * 10) / 10} min`
                         : "—"}
                     </td>
-                    <td className="muted" style={{ fontSize: "0.85rem" }}>
-                      {o.produtividade_metros_setor_nome ?? "—"}
-                    </td>
+                    <td className="pct">{fmtMin(o.total)}</td>
+                    <td className="pct">{fmtMin(o.stoppedNoService)}</td>
+                    <td className="pct">{fmtMin(o.total)}</td>
+                    <td className="pct">{fmtMin(eficienciaUtilMin(o.total, o.stoppedNoService))}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
           <p className="muted" style={{ marginTop: 12, marginBottom: 0 }}>
-            <strong>Tempo:</strong> produtividade = trabalhando ÷ total; efic. real = trabalhando ÷
-            (total − parado sem serviço).
+            <strong>Min. disponíveis/dia:</strong> valor cadastrado na Manutenção para cada operador.
             <br />
-            <strong>Efic. vs carga:</strong> minutos a trabalhar no período ÷ minutos disponíveis
-            (minutos/dia cadastrados na Manutenção × dias do período). Pode ultrapassar 100% se houver
-            tempo além da carga.
+            <strong>Produtividade (tempo total):</strong> usa o <strong>tempo total</strong> do operador
+            no período.
             <br />
-            <span style={{ color: "#f87171" }}>■</span> efic. vs carga &lt; 70% ·{" "}
-            <span style={{ color: "#fb923c" }}>■</span> 70–90% ·{" "}
-            <span style={{ color: "#4ade80" }}>■</span> &gt; 90%
+            <strong>Eficiência:</strong> <strong>tempo total − tempo parado sem serviço</strong>.
             <br />
-            <strong>Produtividade em metros:</strong> meta = minutos disponíveis no período × metros/min
-            do setor × máquinas equivalentes (definidos em Manutenção). Real = soma dos metros da ficha
-            digital, proporcional ao tempo do lote dentro do período. % = real ÷ meta. Se não houver
-            parâmetros no setor, escolha o setor no operador ou registe tempo &quot;trabalhando&quot;
-            num setor já configurado.
+            <strong>Cálculo do dia (em minutos):</strong> <br />
+            produtividade = total <br />
+            eficiência = total − parado sem serviço
           </p>
         </div>
       )}
@@ -1290,7 +1253,7 @@ export function Dashboard() {
         </div>
       )}
 
-      {dash && (
+      {summary && (
         <div className="card">
           <div
             style={{
@@ -1302,30 +1265,25 @@ export function Dashboard() {
               marginBottom: 12,
             }}
           >
-            <h2 style={{ margin: 0 }}>Ranking (tempo produtivo no período)</h2>
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={() => downloadRankingExcel(dash, from, to)}
-            >
+            <h2 style={{ margin: 0 }}>Resumo diário (minutos)</h2>
+            <button type="button" className="btn-ghost" onClick={() => dash && downloadRankingExcel(dash, from, to)}>
               Descarregar Excel
             </button>
           </div>
           <p className="muted" style={{ marginTop: 0, marginBottom: 12 }}>
-            “Min. disponíveis” = minutos disponíveis por dia (cadastro) × número de dias do intervalo
-            (por operador).
+            Exibe apenas minutos disponíveis por dia e os cálculos de produtividade/eficiência em tempo.
           </p>
           <ol style={{ margin: 0, paddingLeft: 20, lineHeight: 1.8 }}>
-            {dash.ranking.map((r, i) => (
-              <li key={r.operator.id}>
-                <strong>{r.operator.name}</strong> —{" "}
-                <strong>{Math.round((r.minutos_disponiveis_periodo ?? 0) * 10) / 10} min</strong>{" "}
-                disponíveis (período) — {fmtMin(r.productiveMinutes)} produtivos —{" "}
-                <span style={{ color: corEficienciaCad(r.eficiencia_carga_percent) }}>
-                  {r.eficiencia_carga_percent}%
-                </span>{" "}
-                efic. vs carga — part. tempo {fmtPct(r.productivity)} — efic. real{" "}
-                {fmtPct(r.realEfficiency)}
+            {summary.operators.map((o, i) => (
+              <li key={o.operator.id}>
+                <strong>{o.operator.name}</strong> —{" "}
+                <strong>
+                  {o.minutos_disponiveis_por_dia != null
+                    ? `${Math.round(o.minutos_disponiveis_por_dia * 10) / 10} min/dia`
+                    : "—"}
+                </strong>{" "}
+                — produtividade: {fmtMin(o.total)} — eficiência:{" "}
+                {fmtMin(eficienciaUtilMin(o.total, o.stoppedNoService))}
                 {i === 0 && " 🥇"}
               </li>
             ))}
