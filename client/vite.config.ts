@@ -6,6 +6,10 @@ export default defineConfig({
   server: {
     port: 5173,
     host: true,
+    /** Evita que o browser guarde HTML/JS/CSS antigos em dev após F5. */
+    headers: {
+      "Cache-Control": "no-store",
+    },
     proxy: {
       "/api": {
         target: "http://127.0.0.1:3847",

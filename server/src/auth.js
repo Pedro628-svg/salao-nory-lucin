@@ -1,122 +1,107 @@
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
-import { minutosDisponiveisPorDiaEfetivo } from "./operatorMetrics.js";
 
-export function getJwtSecret() {
-  const s = process.env.JWT_SECRET;
-  if (s && s.length >= 16) return s;
+function getJwtSecret() {
+  const secret = process.env.JWT_SECRET;
+  if (secret && secret.length >= 16) return secret;
   if (process.env.NODE_ENV === "production") {
-    throw new Error(
-      "Defina JWT_SECRET com pelo menos 16 caracteres (variável de ambiente)."
-    );
+    throw new Error("Configure JWT_SECRET com pelo menos 16 caracteres.");
   }
-  return "dev-insecure-jwt-secret-change-me";
+  return "dev-salon-secret-change-me";
 }
 
-/** Regista rotas de login e devolve middlewares Express. */
+function getBearerToken(req) {
+  const auth = req.headers.authorization;
+  if (!auth?.startsWith("Bearer ")) return null;
+  return auth.slice(7);
+}
+
 export function setupAuth(app, db) {
-  const secret = () => getJwtSecret();
+  const secret = getJwtSecret();
 
-  function requireAdmin(req, res, next) {
-    const auth = req.headers.authorization;
-    if (!auth?.startsWith("Bearer ")) {
-      return res
-        .status(401)
-        .json({ error: "Faça login no dashboard com a senha de gestão." });
-    }
-    try {
-      const p = jwt.verify(auth.slice(7), secret());
-      if (p.role !== "admin") {
-        return res.status(403).json({ error: "Acesso restrito à gestão." });
-      }
-      next();
-    } catch {
-      return res
-        .status(401)
-        .json({ error: "Sessão expirada. Entre novamente no dashboard." });
-    }
-  }
-
-  function requireOperator(req, res, next) {
-    const auth = req.headers.authorization;
-    if (!auth?.startsWith("Bearer ")) {
-      return res.status(401).json({ error: "Faça login com seu PIN." });
-    }
-    try {
-      const p = jwt.verify(auth.slice(7), secret());
-      if (p.role !== "operator") {
-        return res.status(403).json({ error: "Use o aplicativo de operador." });
-      }
-      const oid = Number(p.operatorId);
-      if (!oid) {
-        return res.status(403).json({ error: "Token de operador inválido." });
-      }
-      req.operatorId = oid;
-      next();
-    } catch {
-      return res.status(401).json({ error: "Sessão expirada. Entre novamente." });
-    }
-  }
-
-  app.post("/api/auth/admin", (req, res) => {
-    const password = req.body?.password;
-    const row = db.prepare("SELECT password_hash FROM admin_auth WHERE id = 1").get();
-    if (
-      !row ||
-      !bcrypt.compareSync(String(password ?? ""), row.password_hash)
-    ) {
-      return res.status(401).json({ error: "Senha incorreta." });
-    }
-    const token = jwt.sign({ role: "admin" }, secret(), { expiresIn: "8h" });
-    res.json({ token });
-  });
-
-  app.post("/api/auth/operator", (req, res) => {
-    const operatorId = Number(req.body?.operatorId);
-    const pin = req.body?.pin;
-    if (!operatorId || typeof pin !== "string" || pin.length < 4) {
-      return res.status(400).json({
-        error: "Escolha o operador e informe o PIN (mínimo 4 caracteres).",
-      });
-    }
-    const row = db
-      .prepare("SELECT pin_hash FROM operator_pin WHERE operator_id = ?")
-      .get(operatorId);
-    if (!row) {
-      return res.status(401).json({ error: "PIN não configurado para este operador." });
-    }
-    if (!bcrypt.compareSync(pin, row.pin_hash)) {
-      return res.status(401).json({ error: "PIN incorreto." });
-    }
-    const op = db
-      .prepare(
-        "SELECT id, name, tempo_disponivel, minutos_disponiveis_dia FROM operators WHERE id = ?"
-      )
-      .get(operatorId);
-    if (!op) return res.status(404).json({ error: "Operador inválido." });
-    const token = jwt.sign(
-      { role: "operator", operatorId },
-      secret(),
+  function issueToken(user) {
+    return jwt.sign(
+      { id: user.id, role: user.role, email: user.email, name: user.name },
+      secret,
       { expiresIn: "12h" }
     );
-    const minutosCargaDia =
-      Math.round(
-        minutosDisponiveisPorDiaEfetivo(
-          op.minutos_disponiveis_dia,
-          op.tempo_disponivel ?? 8
-        ) * 10
-      ) / 10;
-    res.json({
-      token,
-      operator: {
-        id: op.id,
-        name: op.name,
-        minutos_disponiveis_dia:
-          op.minutos_disponiveis_dia != null ? Number(op.minutos_disponiveis_dia) : null,
-        minutos_carga_dia: minutosCargaDia,
-      },
+  }
+
+  function requireAuth(req, res, next) {
+    const token = getBearerToken(req);
+    if (!token) return res.status(401).json({ error: "Autenticação necessária." });
+    try {
+      req.user = jwt.verify(token, secret);
+      return next();
+    } catch {
+      return res.status(401).json({ error: "Sessão expirada. Faça login novamente." });
+    }
+  }
+
+  function requireAdmin(req, res, next) {
+    return requireAuth(req, res, () => {
+      if (req.user.role !== "admin") {
+        return res.status(403).json({ error: "Área restrita ao administrador." });
+      }
+      return next();
     });
+  }
+
+  app.post("/api/auth/register", (req, res) => {
+    const name = String(req.body?.name || "").trim();
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+
+    if (!name || !email || password.length < 6) {
+      return res.status(400).json({
+        error: "Informe nome, e-mail válido e senha com pelo menos 6 caracteres.",
+      });
+    }
+
+    const existing = db.prepare("SELECT id FROM users WHERE email = ?").get(email);
+    if (existing) return res.status(409).json({ error: "E-mail já cadastrado." });
+
+    const createdAt = new Date().toISOString();
+    const insert = db
+      .prepare(
+        "INSERT INTO users (name, email, password_hash, role, created_at) VALUES (?, ?, ?, 'client', ?)"
+      )
+      .run(name, email, bcrypt.hashSync(password, 10), createdAt);
+
+    const user = db
+      .prepare("SELECT id, name, email, role FROM users WHERE id = ?")
+      .get(insert.lastInsertRowid);
+    return res.status(201).json({ token: issueToken(user), user });
   });
 
-  return { requireAdmin, requireOperator };
+  app.post("/api/auth/login", (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    if (!email || !password) {
+      return res.status(400).json({ error: "E-mail e senha são obrigatórios." });
+    }
+
+    const user = db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+    if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+      return res.status(401).json({ error: "Credenciais inválidas." });
+    }
+
+    const safeUser = {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+    };
+    return res.json({ token: issueToken(safeUser), user: safeUser });
+  });
+
+  app.get("/api/auth/me", requireAuth, (req, res) => {
+    const user = db
+      .prepare("SELECT id, name, email, role FROM users WHERE id = ?")
+      .get(Number(req.user.id));
+    if (!user) return res.status(404).json({ error: "Usuário não encontrado." });
+    return res.json({ user });
+  });
+
+  return { requireAuth, requireAdmin };
 }

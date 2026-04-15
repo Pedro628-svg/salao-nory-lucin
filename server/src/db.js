@@ -9,7 +9,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.DATA_DIR
   ? process.env.DATA_DIR
   : join(__dirname, "..", "data");
-const dbPath = join(dataDir, "producao.sqlite");
+const dbPath = join(dataDir, "salon.sqlite");
 
 function persistDb(native) {
   writeFileSync(dbPath, Buffer.from(native.export()));
@@ -17,13 +17,12 @@ function persistDb(native) {
 
 function normalizeRow(obj) {
   if (!obj) return undefined;
-  const o = {};
-  for (const k of Object.keys(obj)) {
-    let v = obj[k];
-    if (typeof v === "bigint") v = Number(v);
-    o[k] = v;
+  const normalized = {};
+  for (const key of Object.keys(obj)) {
+    const value = obj[key];
+    normalized[key] = typeof value === "bigint" ? Number(value) : value;
   }
-  return o;
+  return normalized;
 }
 
 function createDbApi(native) {
@@ -55,9 +54,9 @@ function createDbApi(native) {
           if (params.length) native.run(sql, params);
           else native.run(sql);
           persistDb(native);
-          const r = native.exec("SELECT last_insert_rowid() AS id");
+          const result = native.exec("SELECT last_insert_rowid() AS id");
           const id =
-            r.length && r[0].values?.length ? r[0].values[0][0] : 0;
+            result.length && result[0].values?.length ? result[0].values[0][0] : 0;
           return { lastInsertRowid: Number(id) };
         },
       };
@@ -69,206 +68,115 @@ export async function initDb() {
   if (!existsSync(dataDir)) mkdirSync(dataDir, { recursive: true });
 
   const SQL = await initSqlJs();
-
   const buffer = existsSync(dbPath) ? readFileSync(dbPath) : null;
   const native = buffer ? new SQL.Database(buffer) : new SQL.Database();
-
   native.run("PRAGMA foreign_keys = ON");
 
   native.exec(`
-    CREATE TABLE IF NOT EXISTS operators (
+    CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL UNIQUE
+      name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('admin', 'client')),
+      created_at TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS sectors (
+    CREATE TABLE IF NOT EXISTS services (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL UNIQUE
+      name TEXT NOT NULL UNIQUE,
+      duration_minutes INTEGER NOT NULL CHECK (duration_minutes > 0),
+      price REAL
     );
 
-    CREATE TABLE IF NOT EXISTS sessions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      operator_id INTEGER NOT NULL,
-      sector_id INTEGER NOT NULL,
-      situation TEXT NOT NULL CHECK (situation IN ('trabalhando', 'parado', 'deslocado')),
-      stop_reason TEXT CHECK (stop_reason IS NULL OR stop_reason IN ('falta_servico', 'problema')),
-      destination_sector_id INTEGER,
-      started_at TEXT NOT NULL,
-      ended_at TEXT,
-      duration_minutes REAL,
-      FOREIGN KEY (operator_id) REFERENCES operators(id),
-      FOREIGN KEY (sector_id) REFERENCES sectors(id),
-      FOREIGN KEY (destination_sector_id) REFERENCES sectors(id)
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_sessions_operator_started ON sessions(operator_id, started_at);
-    CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at);
-    CREATE INDEX IF NOT EXISTS idx_sessions_sector ON sessions(sector_id);
-
-    CREATE TABLE IF NOT EXISTS platforms (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL UNIQUE
-    );
-
-    CREATE TABLE IF NOT EXISTS machines (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL UNIQUE
-    );
-
-    CREATE TABLE IF NOT EXISTS occurrence_reasons (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL UNIQUE
-    );
-
-    CREATE TABLE IF NOT EXISTS production_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      operator_id INTEGER NOT NULL,
-      sector_id INTEGER NOT NULL,
-      lote TEXT NOT NULL,
-      metros REAL NOT NULL,
-      paineis INTEGER NOT NULL,
-      platform_id INTEGER,
-      machine_id INTEGER,
-      conserto INTEGER NOT NULL DEFAULT 0,
-      occurrence_reason_id INTEGER,
-      occurrence_note TEXT,
-      started_at TEXT NOT NULL,
-      ended_at TEXT,
-      duration_minutes REAL,
-      FOREIGN KEY (operator_id) REFERENCES operators(id),
-      FOREIGN KEY (sector_id) REFERENCES sectors(id),
-      FOREIGN KEY (platform_id) REFERENCES platforms(id),
-      FOREIGN KEY (machine_id) REFERENCES machines(id),
-      FOREIGN KEY (occurrence_reason_id) REFERENCES occurrence_reasons(id)
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_prodlog_operator_started ON production_logs(operator_id, started_at);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_prodlog_open_op_machine
-      ON production_logs(operator_id, machine_id)
-      WHERE ended_at IS NULL AND machine_id IS NOT NULL;
-  `);
-
-  const countRes = native.exec("SELECT COUNT(*) AS c FROM operators");
-  const count =
-    countRes.length && countRes[0].values?.length
-      ? Number(countRes[0].values[0][0])
-      : 0;
-
-  if (count === 0) {
-    for (const n of ["Tayza", "Brayan", "Kauã", "Felipe"]) {
-      native.run("INSERT INTO operators (name) VALUES (?)", [n]);
-    }
-    for (const n of ["Impressão", "Calandra", "Corte", "Costura", "Expedição"]) {
-      native.run("INSERT INTO sectors (name) VALUES (?)", [n]);
-    }
-    persistDb(native);
-  }
-
-  const platformCount = native.exec("SELECT COUNT(*) AS c FROM platforms");
-  const pc =
-    platformCount.length && platformCount[0].values?.length
-      ? Number(platformCount[0].values[0][0])
-      : 0;
-  if (pc === 0) {
-    for (const n of ["CONS", "RDP ML", "ML", "BORA ML", "SHOPEE", "CONS LONA"]) {
-      native.run("INSERT INTO platforms (name) VALUES (?)", [n]);
-    }
-    persistDb(native);
-  }
-
-  const machineCount = native.exec("SELECT COUNT(*) AS c FROM machines");
-  const mc =
-    machineCount.length && machineCount[0].values?.length
-      ? Number(machineCount[0].values[0][0])
-      : 0;
-  if (mc === 0) {
-    for (const n of ["5", "6"]) {
-      native.run("INSERT INTO machines (name) VALUES (?)", [n]);
-    }
-    persistDb(native);
-  }
-
-  const occCount = native.exec("SELECT COUNT(*) AS c FROM occurrence_reasons");
-  const oc =
-    occCount.length && occCount[0].values?.length
-      ? Number(occCount[0].values[0][0])
-      : 0;
-  if (oc === 0) {
-    for (const n of ["Início", "Parou", "Voltou", "Ajuste", "Retrabalho", "Outro"]) {
-      native.run("INSERT INTO occurrence_reasons (name) VALUES (?)", [n]);
-    }
-    persistDb(native);
-  }
-
-  native.exec(`
-    CREATE TABLE IF NOT EXISTS admin_auth (
+    CREATE TABLE IF NOT EXISTS business_hours (
       id INTEGER PRIMARY KEY CHECK (id = 1),
-      password_hash TEXT NOT NULL
+      open_time TEXT NOT NULL,
+      close_time TEXT NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS operator_pin (
-      operator_id INTEGER PRIMARY KEY,
-      pin_hash TEXT NOT NULL,
-      FOREIGN KEY (operator_id) REFERENCES operators(id)
+
+    CREATE TABLE IF NOT EXISTS site_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      salon_name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      whatsapp TEXT NOT NULL,
+      location TEXT NOT NULL,
+      logo_url TEXT,
+      cover_url TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS appointments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      service_id INTEGER NOT NULL,
+      date TEXT NOT NULL,
+      start_time TEXT NOT NULL,
+      end_time TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'cancelled')),
+      notes TEXT,
+      confirmation_sent_at TEXT,
+      reminder_sent_at TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id),
+      FOREIGN KEY (service_id) REFERENCES services(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_appointments_date ON appointments(date);
+    CREATE INDEX IF NOT EXISTS idx_appointments_status ON appointments(status);
   `);
 
   const db = createDbApi(native);
 
-  const opCols = db.prepare("PRAGMA table_info(operators)").all();
-  const opColNames = new Set(opCols.map((c) => c.name));
-  if (!opColNames.has("tempo_disponivel")) {
-    db.prepare("ALTER TABLE operators ADD COLUMN tempo_disponivel REAL DEFAULT 8").run();
-  }
-  if (!opColNames.has("tempo_produzido")) {
-    db.prepare("ALTER TABLE operators ADD COLUMN tempo_produzido REAL DEFAULT 0").run();
-  }
-  if (!opColNames.has("pecas_produzidas")) {
-    db.prepare("ALTER TABLE operators ADD COLUMN pecas_produzidas INTEGER DEFAULT 0").run();
-  }
-  if (!opColNames.has("minutos_disponiveis_dia")) {
-    db.prepare("ALTER TABLE operators ADD COLUMN minutos_disponiveis_dia REAL").run();
-  }
-  if (!opColNames.has("produtividade_setor_id")) {
+  const now = new Date().toISOString();
+  const adminExists = db
+    .prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1")
+    .get();
+  if (!adminExists) {
     db.prepare(
-      "ALTER TABLE operators ADD COLUMN produtividade_setor_id INTEGER REFERENCES sectors(id)"
+      "INSERT INTO users (name, email, password_hash, role, created_at) VALUES (?, ?, ?, 'admin', ?)"
+    ).run(
+      "Admin Salão",
+      process.env.ADMIN_EMAIL || "admin@salao.local",
+      bcrypt.hashSync(process.env.ADMIN_PASSWORD || "admin123", 10),
+      now
+    );
+  }
+
+  const hours = db.prepare("SELECT id FROM business_hours WHERE id = 1").get();
+  if (!hours) {
+    db.prepare(
+      "INSERT INTO business_hours (id, open_time, close_time) VALUES (1, '08:00', '18:00')"
     ).run();
   }
 
-  const secCols = db.prepare("PRAGMA table_info(sectors)").all();
-  const secColNames = new Set(secCols.map((c) => c.name));
-  if (!secColNames.has("prod_metros_por_minuto")) {
-    db.prepare("ALTER TABLE sectors ADD COLUMN prod_metros_por_minuto REAL").run();
-  }
-  if (!secColNames.has("prod_maquinas_equiv")) {
-    db.prepare("ALTER TABLE sectors ADD COLUMN prod_maquinas_equiv REAL").run();
-  }
-
-  db.prepare(
-    `UPDATE sectors SET prod_metros_por_minuto = 1.2, prod_maquinas_equiv = 2
-     WHERE name = 'Impressão'
-       AND prod_metros_por_minuto IS NULL
-       AND prod_maquinas_equiv IS NULL`
-  ).run();
-
-  const adminCount = db.prepare("SELECT COUNT(*) AS c FROM admin_auth").get();
-  if (!adminCount || adminCount.c === 0) {
-    const pw = process.env.ADMIN_PASSWORD || "admin123";
-    const hash = bcrypt.hashSync(String(pw), 10);
-    db.prepare("INSERT INTO admin_auth (id, password_hash) VALUES (1, ?)").run(hash);
+  const siteSettings = db.prepare("SELECT id FROM site_settings WHERE id = 1").get();
+  if (!siteSettings) {
+    db.prepare(
+      `INSERT INTO site_settings (id, salon_name, phone, whatsapp, location, logo_url, cover_url)
+       VALUES (1, 'Salao Nory e Luci-n', '(18) 99646-7127', '(18) 99646-7127', 'Centro, Birigui - SP', NULL, NULL)`
+    ).run();
   }
 
-  const opList = db.prepare("SELECT id FROM operators").all();
-  const defaultPin = process.env.OPERATOR_DEFAULT_PIN || "1234";
-  for (const op of opList) {
-    const hasPin = db
-      .prepare("SELECT operator_id FROM operator_pin WHERE operator_id = ?")
-      .get(op.id);
-    if (!hasPin) {
-      const ph = bcrypt.hashSync(String(defaultPin), 10);
-      db
-        .prepare("INSERT INTO operator_pin (operator_id, pin_hash) VALUES (?, ?)")
-        .run(op.id, ph);
-    }
+  const siteCols = db.prepare("PRAGMA table_info(site_settings)").all();
+  const siteColNames = new Set(siteCols.map((column) => column.name));
+  if (!siteColNames.has("logo_url")) {
+    db.prepare("ALTER TABLE site_settings ADD COLUMN logo_url TEXT").run();
+  }
+  if (!siteColNames.has("cover_url")) {
+    db.prepare("ALTER TABLE site_settings ADD COLUMN cover_url TEXT").run();
+  }
+
+  const serviceCount = db.prepare("SELECT COUNT(*) AS count FROM services").get();
+  if (!serviceCount || Number(serviceCount.count) === 0) {
+    db.prepare(
+      "INSERT INTO services (name, duration_minutes, price) VALUES (?, ?, ?)"
+    ).run("Escova", 60, 70);
+    db.prepare(
+      "INSERT INTO services (name, duration_minutes, price) VALUES (?, ?, ?)"
+    ).run("Progressiva", 120, 250);
+    db.prepare(
+      "INSERT INTO services (name, duration_minutes, price) VALUES (?, ?, ?)"
+    ).run("Manicure", 45, 45);
   }
 
   return db;
